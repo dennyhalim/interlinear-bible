@@ -29,7 +29,7 @@ import batch_api_helper as bah   # noqa: E402
 import generate_ai_glosses as gag   # noqa: E402
 import load_ai_glosses, add_glosses_refs, import_batch_results, remap_ai_glosses   # noqa: E402
 import check_term, find_term_drift   # noqa: E402
-import generate_verse_translations as gvt, export_to_markdown as etm, parse_tahot, show_verse, parse_tr   # noqa: E402
+import generate_verse_translations as gvt, export_to_markdown as etm, parse_tahot, show_verse, parse_tr, find_numbers   # noqa: E402
 
 results = []
 
@@ -557,6 +557,29 @@ check("parse_tr: statistics and the variant report (word counts per reading) are
       and Path("tr_rep.txt").read_text(encoding="utf-8").splitlines()[:2] == ["MAT 1:1\tA=4\tB=4", "MAT 1:2\tA=3\tB=4"])
 check("parse_tr: an unpaired '|' is reported, not fatal, and its words are still read", "MAT 1:5 has an unpaired '|'" in err and [w for w, _ in B[5]][:1] == ["qeov"])
 
+# =====================  find_numbers  =====================
+mkdb.build("db_num.sqlite")
+c = sqlite3.connect("db_num.sqlite")
+c.executescript("create table verse_translation(verse_id integer, language text, text text, model text, prompt_version text, generated_at text, reviewed integer default 0, primary key(verse_id, language));")
+c.executemany("insert into verse_translation (verse_id, language, text, model, prompt_version, generated_at) values (?,?,?,?,?,?)", [
+    (1, "id", "Empat puluh hari{G5062} {H5002}", "m", "v", "t"),                                  # tags carry digits, text has none
+    (2, "id", "40{G5062} hari, 13.000 orang pada tahun 1998{G1} dan 12,5 hasta", "m", "v", "t"),
+    (3, "id", "Hari ke-2{G1207} | dan Allah{H430}", "m", "v", "t")])
+c.executemany("insert into ai_gloss (word_id, gloss, prompt_version) values (?,?,?)", [(1, "dua belas", "v1"), (2, "12", "v1"), (3, "(tanda objek)", "v1")])
+c.commit()
+c.close()
+err, out = run(find_numbers.main, "--db", "db_num.sqlite", "--out", "num.tsv")
+check("find_numbers: Strong's tags are not numerals; verses with real digits are reported with their numerals and context",
+      "3 verses checked, 2 contain numerals (5 numerals, 5 distinct)" in err and "GEN 1:2: 40 13.000 1998 12,5 |" in out and "GEN 1:3: 2 |" in out
+      and not any(l.strip().startswith("GEN 1:1:") and " | " in l for l in out.splitlines()))
+check("find_numbers: word glosses with digits are listed too, and the TSV has every match",
+      "ai_gloss: 3 glosses checked, 1 contain digits" in err and "GEN 1:1: s1112 -> 12" in out and "Wrote 3 matches" in err
+      and Path("num.tsv").read_text(encoding="utf-8").splitlines()[0] == "kind\treference\tnumerals\tcontext" and len(Path("num.tsv").read_text(encoding="utf-8").splitlines()) == 4)
+err, out = run(find_numbers.main, "--db", "db_num.sqlite", "--only", "verses", "--show", 1)
+check("find_numbers: --only verses skips glosses; --show limits the printed lines", "ai_gloss" not in err and "1 more" in err and out.count("GEN 1:") == 1)
+err, _ = run(find_numbers.main, "--db", "nope.sqlite")
+check("find_numbers: a missing database stops with a clear error", "missing or empty" in err or not Path("nope.sqlite").exists())
+
 # =====================  Windows encoding  =====================
 import ast
 
@@ -583,7 +606,7 @@ def encoding_violations(path):
 
 MAINTAINED = ["generate_ai_glosses", "load_ai_glosses", "add_glosses_refs", "import_batch_results", "remap_ai_glosses", "batch_api_helper",
               "check_term", "find_term_drift", "generate_verse_translations", "export_to_markdown", "parse_tahot", "parse_tr", "show_verse",
-              "export_mysword", "export_esword", "export_osis", "export_to_d1", "generate_d1_reset", "bible_export_common", "export_ai_glosses"]
+              "export_mysword", "export_esword", "export_osis", "export_to_d1", "generate_d1_reset", "bible_export_common", "export_ai_glosses", "find_numbers"]
 found = {n: encoding_violations(ROOT / "scripts" / f"{n}.py") for n in MAINTAINED if (ROOT / "scripts" / f"{n}.py").exists()}
 check("windows: no maintained script reads or writes text without naming its encoding", not any(found.values()))
 if any(found.values()):
