@@ -393,4 +393,6 @@ against the real files in `scripts/`. Run all three from the repo root after `pi
 
 
 ## License
+<img width="498" height="175" alt="image" src="https://github.com/user-attachments/assets/9063f088-144f-4f1d-8388-75397143c90b" />
+
 ©2026 denny.wordpress.com licensed under CC BY-NC-SA 4.0. To view a copy of this license, visit https://creativecommons.org/licenses/by-nc-sa/4.0/
