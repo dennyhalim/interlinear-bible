@@ -293,6 +293,7 @@ def main():
             ("morphology_source", "STEPBible-Data TEGMC/TEHMC (CC BY 4.0)"),
             ("proper_noun_source", "STEPBible-Data TIPNR (CC BY 4.0)"),
             ("ai_gloss_status", "not yet generated"),
+            ("nt_versification", "byztxt TR verse markers (may differ from KJV in places)"),
         ],
     )
     conn.commit()

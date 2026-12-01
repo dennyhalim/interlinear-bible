@@ -272,7 +272,7 @@ there with `--fresh` would replace them with empty tables.
 
 ## Schema and verse numbering
 
-See `schema.sql`. Key tables: `book`; `verse` (standard English numbering, with Psalm titles as verse 0); `word` (one row
+See `schema.sql`. Key tables: `book`; `verse` (OT: standard English numbering, with Psalm titles as verse 0; NT: byztxt TR verse markers); `word` (one row
 per source word; Hebrew rows can carry several Strong's parts); `lexicon_entry`; `lexicon_gloss_translation`
 (Indonesian lexicon glosses); `morphology_code` and `word_morph_part`; `ai_gloss` (contextual word glosses);
 `verse_translation` (natural verse sentences with Strong's tags); `proper_noun*` and `word_proper_noun`;
@@ -285,6 +285,9 @@ and 26:1), the positions of the later part continue after the earlier one, so no
 TAHOT (152 words from other manuscripts, not in the Leningrad text) are excluded, because the MT is the source of truth.
 Expected totals: OT 39 books, 929 chapters, 23,261 verses, 305,500 words; NT 27 books, 260 chapters, 7,957 verses,
 140,937 words. `build_db.py` prints these per testament and warns when the chapter count differs.
+NT verse numbering is whatever the byztxt TR files give, not the KJV: in a few places a word sits in a different
+verse than in KJV-based modules or commentaries (for example, G463 in Rom 3:25 or 3:26). The database follows the
+TR. Bible-app exports (MySword, e-Sword, OSIS) therefore show those verses shifted against KJV-versified modules.
 
 The optional TVTMS table (`parse_tvtms.py`, `load_versification.py`) records where Hebrew and English numbering
 differ. Nothing in the exporters remaps through it any more, since `verse` already holds English numbering.

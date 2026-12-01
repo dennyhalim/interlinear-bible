@@ -9,11 +9,12 @@ State of the interlinear-bible project. Claude's sandbox resets between sessions
 - Scripts must print statistics (chapters, verses, words) so input and output can be checked.
 - Work in small tasks, each finished in one run, one file per message. Surgical edits, and send only changed files.
 - Code: light, simple, readable, production-ready, concise docblock header, tested before sending.
+- NT verse numbering follows the byztxt TR markers, not the KJV. Do not renumber to KJV; a run-on sentence across a verse boundary can be correct.
 
 ## 2. Database state (after the rebuild with the parse_tahot fixes)
 
 - OT: 39 books, 929 chapters, 23,261 verses, 305,500 words. NT: 27 books, 260 chapters, 7,957 verses, 140,937 words. Total 446,437 words.
-- `verse` uses standard English numbering. Psalm titles are verse 0. TAHOT lists the English reference first and the Hebrew one in brackets; both parts of a merged verse get unique positions. The 152 `X`-flag rows (words from other manuscripts) are excluded.
+- `verse`: OT uses standard English numbering (Psalm titles are verse 0); NT uses the byztxt TR verse markers (may differ from KJV in places). TAHOT lists the English reference first and the Hebrew one in brackets; both parts of a merged verse get unique positions. The 152 `X`-flag rows (words from other manuscripts) are excluded.
 - NT words are inserted first, so NT `word_id`s survive OT rebuilds.
 - NT text: byztxt's Robinson TR marks editions differences as `| A | B |` (A = Stephanus 1550, B = Scrivener 1894, identified by comparison). The old `parse_tr.py` ignored the markers, so 246 verses held the words of both readings (140,937 words; B alone is 140,654, A alone 140,704 and only 7,956 verses). The fixed parser keeps one reading (`--reading`, default B, which keeps all 7,957 verses). After a rebuild those verses need their glosses and translations removed and redone (position and spelling can match the wrong word, e.g. `h` η vs ᾖ).
 - `lexicon_gloss_translation`: 22,716 `id` rows, loaded from your CSV (the CSV is the source of truth; your terms such as "benam" were in it from the start).

@@ -102,6 +102,7 @@ Rules:
 - Pronouns for God stay capitalized exactly as in the glosses (Ia, Dia, -Nya, Engkau, -Mu, Aku, -Ku). Do not lowercase them.
 - Paragraphs: begin the text of a verse with "¶ " when that verse starts a new paragraph (a change of speaker, scene, subject or time; usually every 3 to 8 verses). Always mark verse 1 of a chapter. Use ¶ nowhere else.
 - Poetry: in poetic verses (Psalms, Proverbs, Job, Song of Songs, Lamentations, prophetic oracles, songs inside narrative), separate the lines of the verse with " | ", one line per colon, the unit of Hebrew parallelism: usually 2 lines, sometimes 3, and 4 when the verse holds two parallel pairs. The main pause accent (etnachta) gives one break, but break again at every further parallel clause, so a verse made of two parallel pairs gets 4 lines, not 2. "Selah" stays at the end of its line. In prose never use "|".
+- Sentence breaks follow the source text, not other versions: end a verse's sentence where the Hebrew or Greek ends it (OT: sof pasuq or a strong disjunctive accent) and never complete a clause with a word from the next verse. A verse whose source clause is incomplete (for example an infinitive with no object, as in Hos 4:10 lishmor) stays incomplete in translation: do not borrow the next verse's first word as its object. Each verse must be translatable from its own words.
 - write every number in words (empat puluh hari)
 - {speech}
 - Do not output verse numbers inside the text. One entry per input verse.
@@ -424,6 +425,11 @@ def cmd_retrieve(a):
     print(f"Wrote {total} new verses -> {a.out} (verses already in the file are skipped). Next: load --jsonl {a.out}", file=sys.stderr)
 
 
+def foreign_tags(text, allowed):
+    """Strong's numbers tagged in `text` that are not among the verse's own (the ones check_tags will drop)."""
+    return [f"{m[1]}{m[2]}" for m in TAG.finditer(text) if f"{m[1]}{m[2]}" not in allowed]
+
+
 def cmd_load(a):
     conn = sqlite3.connect(a.db)
     conn.execute(DDL)
@@ -431,21 +437,28 @@ def cmd_load(a):
     allowed = {}  # verse_id -> its real Strong's numbers
     for vid, st, parts in conn.execute("SELECT verse_id, strongs, strongs_parts FROM word"):
         allowed.setdefault(vid, set()).update(strong_nums([st] + (json.loads(parts) if parts else [])))
-    rows, dropped, no_tags, partial = [], 0, [], []
+    seq = conn.execute("SELECT verse_id, book_id FROM verse ORDER BY book_id, chapter, verse").fetchall()
+    near = {}  # verse_id -> the previous and next verse of the same book
+    for i, (vid, bk) in enumerate(seq):
+        near[vid] = [seq[j][0] for j in (i - 1, i + 1) if 0 <= j < len(seq) and seq[j][1] == bk]
+    rows, dropped, no_tags, partial, borrowed = [], 0, [], [], []
     for line in a.jsonl.read_text(encoding="utf-8").splitlines():
         try:
             r = json.loads(line)
         except json.JSONDecodeError:
             continue
         if r.get("verse_id") in valid and r.get("text"):
-            text, bad, used = check_tags(r["text"], allowed[r["verse_id"]])
+            vid = r["verse_id"]
+            for num in foreign_tags(r["text"], allowed[vid]):
+                if any(num in allowed.get(n, ()) for n in near[vid]):
+                    borrowed.append((vid, num))
+            text, bad, used = check_tags(r["text"], allowed[vid])
             dropped += bad
             if not used:
-                no_tags.append(r["verse_id"])
-            elif allowed[r["verse_id"]] - used:
-                partial.append((r["verse_id"], sorted(allowed[r["verse_id"]] - used)))
-            rows.append((r["verse_id"], r["language"], text, r["model"],
-                         r["prompt_version"], r["generated_at"]))
+                no_tags.append(vid)
+            elif allowed[vid] - used:
+                partial.append((vid, sorted(allowed[vid] - used)))
+            rows.append((vid, r["language"], text, r["model"], r["prompt_version"], r["generated_at"]))
     conn.executemany(
         """INSERT INTO verse_translation (verse_id, language, text, model, prompt_version, generated_at)
            VALUES (?,?,?,?,?,?)
@@ -458,19 +471,22 @@ def cmd_load(a):
     print(f"Loaded {len(rows)} rows. Coverage: {total}/{verses} verses ({100 * total / verses:.1f}%)", file=sys.stderr)
     print(f"Tags: {dropped} unknown tag(s) dropped; {len(no_tags)} verse(s) with no tags; "
           f"{len(partial) + len(no_tags)} verse(s) missing some source Strong's (review these).", file=sys.stderr)
-    if a.show and (no_tags or partial):
-        ids = no_tags[:a.show] + [v for v, _ in partial[:a.show]]
+    print(f"Borrowed: {len(borrowed)} dropped tag(s) belong to the previous or next verse "
+          f"(a word moved across a verse boundary; review these first).", file=sys.stderr)
+    ids = list(dict.fromkeys(no_tags[:a.show] + [v for v, _ in partial[:a.show]] + [v for v, _ in borrowed[:a.show]]))
+    if a.show and ids:
         ref = {vid: f"{code} {ch}:{vs}" for vid, code, ch, vs in conn.execute(
             "SELECT v.verse_id, b.code, v.chapter, v.verse FROM verse v JOIN book b ON b.book_id = v.book_id "
             f"WHERE v.verse_id IN ({','.join('?' * len(ids))})", ids)}
+        if borrowed:
+            print("  borrowed: " + ", ".join(f"{ref[v]} ({n})" for v, n in borrowed[:a.show]) + (" ..." if len(borrowed) > a.show else ""), file=sys.stderr)
         if no_tags:
             print("  no tags: " + ", ".join(ref[v] for v in no_tags[:a.show]) + (" ..." if len(no_tags) > a.show else ""), file=sys.stderr)
         if partial:
             print("  missing some Strong's: " + ", ".join(f"{ref[v]} ({', '.join(m)})" for v, m in partial[:a.show])
                   + (" ..." if len(partial) > a.show else ""), file=sys.stderr)
         print("  look at them with: show_verse.py --db <db> " + " ".join(r.replace(" ", ".").replace(":", ".") for r in list(ref.values())[:3]), file=sys.stderr)
-
-
+        
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="command", required=True)

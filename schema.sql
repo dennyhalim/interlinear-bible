@@ -13,7 +13,9 @@ CREATE TABLE book (
     ordinal  INTEGER NOT NULL
 );
 
--- Chapter/verse use standard English numbering (the first reference in TAHOT). A Psalm title is verse 0.
+-- OT: standard English numbering (the first reference in TAHOT); a Psalm title is verse 0.
+-- NT: the verse markers of the byztxt TR files, kept as they are. They can differ from the KJV in places
+-- (for example, where Rom 3:25 ends and 3:26 begins).
 CREATE TABLE verse (
     verse_id INTEGER PRIMARY KEY,
     book_id  INTEGER NOT NULL REFERENCES book(book_id),

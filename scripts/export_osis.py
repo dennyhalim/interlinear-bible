@@ -13,7 +13,7 @@ Details:
   - Strong's numbers: <w lemma="strong:H1234">word</w>, numbers without zero padding. STEPBible's H9000+
     grammatical-particle codes are not real Strong's entries and are left out.
   - Book ids are the standard OSIS names (Gen, Exod, Ps, Matt, John, ...), not this project's 3-letter codes.
-  - The database uses standard English verse numbering (Psalm titles are verse 0), so osisIDs are written as
+  - The database uses standard English verse numbering for OT. NT follows the TR markers. (Psalm titles are verse 0), so osisIDs are written as
     stored and no versification remapping is needed. A title becomes <title type="psalm" canonical="true">
     in front of verse 1.
   - Verses use the container form <verse osisID="Gen.1.1">...</verse>.
