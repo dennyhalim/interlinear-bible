@@ -102,6 +102,8 @@ TERM_RULES = {
     "H136": 'Adonai: always "Tuhan" (God), never "tuan". With a suffix, "Tuhanku".',
     "G2962": 'kyrios: "Tuhan" when it refers to God or Jesus as Lord; "tuan" for a human master, owner or polite address (sir).',
     "G1203": 'despotes: "tuan" for a human master; "Tuhan" when it names or addresses God.',
+    "H3068": 'YHWH: always "Yehovah", also after a prefix ("bagi Yehovah"); never "TUHAN", "ALLAH" or "YHWH".',
+    "H3069": 'YHWH vocalized as Elohim (usually after Adonai): always "Yehovah"; the preceding Adonai stays "Tuhan".',
 }
 
 # Same thematic groupings used by export_to_markdown.py's NotebookLM export,
