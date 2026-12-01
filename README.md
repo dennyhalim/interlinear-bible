@@ -390,3 +390,9 @@ against the real files in `scripts/`. Run all three from the repo root after `pi
 - **TR vs TAGNT:** byztxt TR and STEPBible TAGNT are different text traditions; TAGNT is not used for the NT text,
   only as a cross-check during development.
 - A `reviewed` flag for `ai_gloss`, a search endpoint, and pagination/rate limiting for the read API.
+
+
+## License
+<img width="498" height="175" alt="image" src="https://github.com/user-attachments/assets/9063f088-144f-4f1d-8388-75397143c90b" />
+
+©2026 denny.wordpress.com licensed under CC BY-NC-SA 4.0. To view a copy of this license, visit https://creativecommons.org/licenses/by-nc-sa/4.0/
