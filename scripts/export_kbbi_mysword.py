@@ -98,13 +98,15 @@ def main():
     if a.out.exists():
         a.out.unlink()
     out = sqlite3.connect(a.out)
-    out.execute("CREATE TABLE Details (Description NVARCHAR(255), Abbreviation NVARCHAR(50), Comments TEXT, "
-                "Version TEXT, VersionDate DATETIME, PublishDate DATETIME, Language NVARCHAR(10), RightToLeft BOOL)")
+    out.execute("CREATE TABLE Details (Title NVARCHAR(255), Description NVARCHAR(255), Abbreviation NVARCHAR(50), "
+                "Comments TEXT, Version TEXT, VersionDate DATETIME, PublishDate DATETIME, Language NVARCHAR(10), "
+                "RightToLeft BOOL, Strong BOOL)")   # MySword reads Title, Abbreviation, Strong, Language, VersionDate, RightToLeft, Description
     out.execute("CREATE TABLE dictionary (word NVARCHAR(100), data TEXT)")
     today = date.today().isoformat()
-    out.execute("INSERT INTO Details VALUES (?,?,?,?,?,?,?,?)",
-                (a.description, a.abbreviation, "Source: KBBI SQL database (Badan Bahasa). Personal, non-commercial use.",
-                 "1.0", today, today, "ind", 0))
+    out.execute("INSERT INTO Details VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (a.description, a.description, a.abbreviation,
+                 "Source: KBBI SQL database (Badan Bahasa). Personal, non-commercial use.",
+                 "1.0", today, today, "ind", 0, 0))
     out.executemany("INSERT INTO dictionary (word, data) VALUES (?,?)",
                     ((display[k], "<hr>".join(v)) for k, v in sorted(entries.items())))
     out.execute("CREATE INDEX dictionary_word ON dictionary (word)")

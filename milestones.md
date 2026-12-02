@@ -3,7 +3,7 @@
 | # | Deliverable | Status | Output / test result | Next |
 |---|---|---|---|---|
 | M1 | `scripts/export_mysword_dict.py` + `testkit/test_dict.py`: one entry per base Strong's number, Indonesian + English gloss, English definition, usage counts | Code done, toy-DB tests 9/9 | Real run not yet done; compare the printed entry count with strong_lite's 14,700 | Run on `output/interlinear.sqlite`, open the module in MySword |
-| M2 | "Rendered as" table from `ai_gloss` and a capped verse list (links `b<book>.<ch>.<v>`) | Not started | | After M1 is confirmed in the app |
+| M2 | `export_mysword_dict.py` + `test_dict.py` extended: "Diterjemahkan sebagai" table from `ai_gloss` (`--max-glosses`, default 8) and verse links `<a href='b<book>.<ch>.<v>'>` in canonical order (`--max-refs`, default 30; title verse 0 linked as verse 1) | Code done, toy-DB tests 15/15 | Real run not yet done; Bible-reference link form untested in MySword | Run on the real database; check a few common words (H430, G3056) and tap a verse link in the app |
 | M3 | Names entries from TIPNR | Not started | | |
 | M4 | Indonesian translation of `meaning` for the most-used entries (Batch API + review CSV) | Not started | | |
 | M5 | Morphology dictionary from `morphology_code` (needs the real rmac.dct.mybible layout) | Not started | | |

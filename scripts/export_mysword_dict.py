@@ -10,7 +10,9 @@ One entry per BASE Strong's number: every lexicon_entry row sharing it (H7225G, 
 that entry. H9000+ grammatical particles are not real Strong's entries and are skipped. An entry shows the
 original word, transliteration, Indonesian gloss (lexicon_gloss_translation), English gloss, the English
 definition (lexicon_entry.meaning, scripts and event handlers stripped) and how often the number occurs in
-this Bible. Verse lists and the rendering table are later milestones (M2).
+this Bible. M2 adds, from the database's own text: "Diterjemahkan sebagai" (the contextual glosses in ai_gloss
+with their counts, most frequent first) and a capped, canonical-order list of verse links <a href='b43.3.16'>.
+A Psalm title (verse 0) is linked as verse 1, the verse MySword folds it into.
 
 Links use the official module's form: <a class='dict' href='#sG756'>G756</a>.
 Source data is CC BY 4.0 (STEPBible); the attribution is written into details.comments.
@@ -23,7 +25,7 @@ import html
 import re
 import sqlite3
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import date
 from pathlib import Path
 
@@ -47,8 +49,9 @@ def clean_html(text):
     return text.strip()
 
 
-def render(key, senses, usage):
-    """HTML for one entry. senses: [(dstrong, form, translit, gloss_id, gloss_en, meaning)]."""
+def render(senses, usage, top=8):
+    """HTML for one entry. senses: [(dstrong, form, translit, gloss_id, gloss_en, meaning)];
+    usage: (words, verses, rendered Counter, refs [(book_no, chapter, verse, book name)])."""
     out = []
     for i, (dstrong, form, translit, gloss_id, gloss_en, meaning) in enumerate(senses):
         if len(senses) > 1:
@@ -61,8 +64,16 @@ def render(key, senses, usage):
             out.append(f"<p>English gloss: {html.escape(gloss_en)}</p>")
         if meaning:
             out.append(f"<p><strong>Definition</strong>:</p>{clean_html(meaning)}")
-    words, verses = usage
+    words, verses, rendered, refs = usage
     out.append(f"<p>Dalam Alkitab ini: <strong>{words}</strong> kata di <strong>{verses}</strong> ayat.</p>")
+    if rendered:
+        shown = rendered.most_common(top)
+        more = " …" if len(rendered) > len(shown) else ""
+        out.append("<p>Diterjemahkan sebagai: " + ", ".join(f"<b>{html.escape(g)}</b> ({n})" for g, n in shown) + more + "</p>")
+    if refs:
+        links = ", ".join(f"<a href='b{bk}.{c}.{v}'>{html.escape(name)} {c}:{v}</a>" for bk, c, v, name in refs)
+        rest = verses - len(refs)
+        out.append(f"<p>Ayat: {links}" + (f" … (+{rest} ayat lagi)" if rest > 0 else "") + "</p>")
     return "".join(out)
 
 
@@ -75,6 +86,8 @@ def main():
     ap.add_argument("--abbreviation", default="VA-Strong")
     ap.add_argument("--description", default="Kamus Strong Ibrani/Yunani (Vox Antiqua)")
     ap.add_argument("--version", default="1.0")
+    ap.add_argument("--max-refs", type=int, default=30, help="Verse links per entry (0 = none)")
+    ap.add_argument("--max-glosses", type=int, default=8, help="Renderings listed per entry")
     a = ap.parse_args()
 
     if not a.db.is_file() or a.db.stat().st_size == 0:
@@ -95,12 +108,26 @@ def main():
         else:
             groups[b].append((dstrong, form, translit, gloss_id, gloss_en, meaning))
 
-    words, verses = defaultdict(int), defaultdict(set)
-    for strongs, verse_id in src.execute("SELECT strongs, verse_id FROM word WHERE strongs IS NOT NULL"):
+    has_ai = src.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ai_gloss'").fetchone() is not None
+    query = ("SELECT w.strongs, b.ordinal, b.name, v.chapter, v.verse, " + ("ag.gloss" if has_ai else "NULL") +
+             " FROM word w JOIN verse v ON v.verse_id = w.verse_id JOIN book b ON b.book_id = v.book_id " +
+             ("LEFT JOIN ai_gloss ag ON ag.word_id = w.word_id " if has_ai else "") +
+             "WHERE w.strongs IS NOT NULL ORDER BY b.ordinal, v.chapter, v.verse, w.position")
+    words, verses, last = defaultdict(int), defaultdict(int), {}
+    refs, rendered = defaultdict(list), defaultdict(Counter)
+    for strongs, book_no, book, chapter, verse, gloss in src.execute(query):
         b = base(strongs)
-        if b:
-            words[b] += 1
-            verses[b].add(verse_id)
+        if not b:
+            continue
+        words[b] += 1
+        if gloss and gloss != "-":
+            rendered[b][gloss] += 1
+        link = (book_no, chapter, max(verse, 1))            # verse 0 (a title) is shown inside verse 1
+        if last.get(b) != link:                              # rows are in canonical order, so repeats are adjacent
+            last[b] = link
+            verses[b] += 1
+            if len(refs[b]) < a.max_refs:
+                refs[b].append(link + (book,))
     src.close()
 
     a.out.parent.mkdir(parents=True, exist_ok=True)
@@ -114,7 +141,7 @@ def main():
         CREATE TABLE dictionary(relativeorder INTEGER, word TEXT primary key collate nocase, data TEXT);
         CREATE INDEX dictionary_relativeorder ON dictionary (relativeorder ASC);""")
     keys = sorted(groups, key=lambda b: (b[0] != "H", b[1]))        # Hebrew first, then Greek, by number
-    entries = [(i, f"{b[0]}{b[1]}", render(f"{b[0]}{b[1]}", groups[b], (words[b], len(verses[b]))))
+    entries = [(i, f"{b[0]}{b[1]}", render(groups[b], (words[b], verses[b], rendered[b], refs[b]), a.max_glosses))
                for i, b in enumerate(keys, 1)]
     out.executemany("INSERT INTO dictionary (relativeorder, word, data) VALUES (?,?,?)", entries)
     today = date.today().isoformat()
@@ -129,10 +156,14 @@ def main():
     with_def = sum(1 for b in keys if any(s[5] for s in groups[b]))
     unused = sum(1 for b in keys if not words[b])
     total_words = sum(words[b] for b in keys)
+    with_render = sum(1 for b in keys if rendered[b])
+    links = sum(len(refs[b]) for b in keys)
     print(f"Lexicon rows read: {len(rows)} -> {len(keys)} entries ({h} Hebrew, {len(keys) - h} Greek); "
           f"{skipped_particles} H9000+ particle rows skipped, {unparsed} rows with no parsable number", file=sys.stderr)
     print(f"With Indonesian gloss: {with_id}; with English definition: {with_def}; "
           f"never occurring in this Bible: {unused}; words counted: {total_words}", file=sys.stderr)
+    print(f"With a rendering table (ai_gloss{'' if has_ai else ' missing'}): {with_render}; verse links written: {links} "
+          f"(max {a.max_refs} per entry)", file=sys.stderr)
     print(f"(official strong_lite has 14,700 entries) -> {a.out}", file=sys.stderr)
 
 
