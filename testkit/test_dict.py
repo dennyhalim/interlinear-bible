@@ -41,26 +41,31 @@ os.chdir(tempfile.mkdtemp())
 c = sqlite3.connect("db.sqlite")
 c.executescript("""
 create table lexicon_entry(lexicon_id integer primary key, language text, estrong text, dstrong text, word_form text,
-                           translit text, gloss text, meaning text);
+                           translit text, gloss text, meaning text, morph_brief text);
 create table lexicon_gloss_translation(lexicon_id integer, language text, gloss text);
 create table word(word_id integer primary key, verse_id integer, position integer, strongs text);
 create table book(book_id integer primary key, code text, name text, ordinal integer);
 create table verse(verse_id integer primary key, book_id integer, chapter integer, verse integer);
 create table ai_gloss(word_id integer unique, gloss text);
 insert into lexicon_entry values
- (1,'hebrew','H0430','H0430G','אלהים','elohim','God','<p>deity <a href="#sH0430">x</a><script>alert(1)</script></p>'),
- (2,'hebrew','H0430','H0430H','אלהים','elohim','gods','<b onclick="x()">gods</b>'),
- (3,'hebrew','H0122a','H0122a','אדום','edom','red & dark',NULL),
- (4,'hebrew','H9003','H9003','ב','be','in',NULL),
- (5,'greek','G0746','G0746','ἀρχή','arche','beginning',NULL),
- (6,'greek','G0001','G0001','Α','alpha','alpha','');
+ (1,'hebrew','H0430','H0430G','אלהים','elohim','God','<p>deity <a href="#sH0430">x</a><script>alert(1)</script></p>',NULL),
+ (2,'hebrew','H0430','H0430H','אלהים','elohim','gods','<b onclick="x()">gods</b>',NULL),
+ (3,'hebrew','H0122a','H0122a','אדום','edom','red & dark',NULL,NULL),
+ (4,'hebrew','H9003','H9003','ב','be','in',NULL,NULL),
+ (5,'greek','G0746','G0746','ἀρχή','arche','beginning',NULL,'G:N-F'),
+ (6,'greek','G0001','G0001','Α','alpha','alpha','','G:N-LI'),
+ (7,'hebrew','H3588','H3588','כי','ki','that',NULL,'H:Conj'),
+ (8,'greek','G2532','G2532','καὶ','kai','and',NULL,'G:CONJ'),
+ (9,'greek','G3754','G3754','ὅτι','hoti','that',NULL,'G:CONJ'),
+ (10,'greek','G3754','G3754B','ὅτι','hoti','that (adv)',NULL,'G:ADV');
 insert into lexicon_gloss_translation values (1,'id','Allah'),(2,'id','allah-allah'),(5,'id','permulaan');
 insert into book values (1,'GEN','Genesis',1),(3,'MAT','Matthew',40);
 -- 10 GEN 1:1, 11 GEN 1:2, 12 MAT 3:1, 13 GEN 2:1, 14 GEN 3:0 (title), 15 GEN 3:1
 insert into verse values (10,1,1,1),(11,1,1,2),(12,3,3,1),(13,1,2,1),(14,1,3,0),(15,1,3,1);
 insert into word values (1,10,1,'H0430G'),(2,10,2,'H0430H'),(3,11,1,'H0430G'),(4,12,1,'G0746'),(5,12,2,'G0746'),
-                        (6,13,1,'H9003'),(7,14,1,'H0430G'),(8,15,1,'H0430G');
-insert into ai_gloss values (1,'Allah'),(2,'allah-allah'),(3,'Allah'),(4,'permulaan'),(5,'permulaan'),(7,'Allah'),(8,'-');
+                        (6,13,1,'H9003'),(7,14,1,'H0430G'),(8,15,1,'H0430G'),
+                        (9,10,3,'H3588'),(10,12,3,'G2532'),(11,12,4,'G3754');
+insert into ai_gloss values (1,'Allah'),(2,'allah-allah'),(3,'Allah'),(4,'permulaan'),(5,'permulaan'),(7,'Allah'),(8,'-'),(9,'bahwa'),(10,'dan'),(11,'bahwa');
 """)
 c.commit()
 c.close()
@@ -71,29 +76,40 @@ det = d.execute("select title, abbreviation, strong, version from details").fetc
 cols = [r[1] for r in d.execute("pragma table_info(dictionary)")]
 check("layout: details row with strong=1; dictionary(relativeorder, word, data)", det[2] == 1 and cols == ["relativeorder", "word", "data"])
 check("entries: base numbers unpadded, variants merged, H9000+ skipped",
-      set(rows) == {"H430", "H122", "G746", "G1"} and "H9003" not in rows)
+      set(rows) == {"H430", "H122", "H3588", "G1", "G746", "G2532", "G3754"} and "H9003" not in rows)
 check("order: Hebrew first, then Greek, each by number; relativeorder 1..n",
-      [w for w, _ in sorted(rows.items(), key=lambda kv: kv[1][0])] == ["H122", "H430", "G1", "G746"])
+      [w for w, _ in sorted(rows.items(), key=lambda kv: kv[1][0])] == ["H122", "H430", "H3588", "G1", "G746", "G2532", "G3754"])
 check("merged entry lists both senses with Indonesian glosses", all(s in rows["H430"][1] for s in ("H0430G", "H0430H", "Allah", "allah-allah")))
 check("usage counts: 5 words in 3 verses for H430; unused entries say 0",
       "<strong>5</strong> kata di <strong>3</strong> ayat" in rows["H430"][1] and "<strong>0</strong> kata" in rows["H122"][1])
 check("html: script and onclick removed, link kept, text escaped",
       "<script" not in rows["H430"][1] and "onclick" not in rows["H430"][1] and "href=\"#sH0430\"" in rows["H430"][1] and "red &amp; dark" in rows["H122"][1])
 check("lookup is case-insensitive (collate nocase)", d.execute("select count(*) from dictionary where word = 'g746'").fetchone()[0] == 1)
-check("statistics printed", "4 entries (2 Hebrew, 2 Greek)" in err and "1 H9000+" in err and "words counted: 7" in err)
+check("statistics printed", "7 entries (3 Hebrew, 4 Greek)" in err and "1 H9000+" in err and "words counted: 10" in err)
 h430, g746 = rows["H430"][1], rows["G746"][1]
-check("M2 rendered-as: counts, most frequent first, '-' ignored, none for an entry never glossed",
-      "Diterjemahkan sebagai: <b>Allah</b> (3), <b>allah-allah</b> (1)" in h430 and "<b>permulaan</b> (2)" in g746
-      and "Diterjemahkan" not in rows["H122"][1])
+check("M2 layout: transliteration heading, then one bullet per rendering, most frequent first, '-' ignored",
+      h430.startswith("<h3>elohim</h3>") and "<p><b>Diterjemahkan sebagai</b></p><ul><li><b>Allah</b> (3) <a href='b1.1.1'>" in h430
+      and h430.index("<li><b>Allah</b> (3)") < h430.index("<li><b>allah-allah</b> (1) <a href='b1.1.1'>Genesis 1:1</a></li>")
+      and "<li><b>permulaan</b> (2) <a href='b40.3.1'>Matthew 3:1</a></li>" in g746 and "<b>-</b>" not in h430)
+check("M2 a number never glossed has no rendering table and no verse list", "Diterjemahkan" not in rows["H122"][1] and "href='b" not in rows["H122"][1])
 check("M2 verse links: canonical order, book number from ordinal, a title (3:0) folded into 3:1 once",
       h430.index("href='b1.1.1'") < h430.index("href='b1.1.2'") < h430.index("href='b1.3.1'")
       and h430.count("href='b1.3.1'") == 1 and "b1.3.0" not in h430 and "href='b40.3.1'>Matthew 3:1</a>" in g746)
+ki, kai, hoti = rows["H3588"][1], rows["G2532"][1], rows["G3754"][1]
+check("conjunctions (all senses CONJ/Conj) keep counts and renderings but get no verse links",
+      "<li><b>bahwa</b> (1)</li>" in ki and "<li><b>dan</b> (1)</li>" in kai and "href='b" not in ki + kai and "ayat lagi" not in ki + kai)
+check("a number with a non-conjunction sense (G3754) keeps its links", "href='b40.3.1'" in hoti)
+check("stats report the numbers without links", "2 numbers without links (--no-refs-morph 'conj')" in err)
+run("--db", "db.sqlite", "--out", "o/nc.dct.mybible", "--no-refs-morph", "")
+nc = sqlite3.connect("o/nc.dct.mybible").execute("select data from dictionary where word = 'G2532'").fetchone()[0]
+check("--no-refs-morph '' turns the rule off (conjunction links return)", "<li><b>dan</b> (1) <a href='b40.3.1'>" in nc)
 check("M2 no 'more' note when every verse is listed", "ayat lagi" not in h430)
 d.close()
 err = run("--db", "db.sqlite", "--out", "o/c.dct.mybible", "--max-refs", 2, "--max-glosses", 1)
 c2 = sqlite3.connect("o/c.dct.mybible").execute("select data from dictionary where word = 'H430'").fetchone()[0]
-check("M2 caps: --max-refs 2 lists two links and '+1 ayat lagi'; --max-glosses 1 adds an ellipsis; stats report it",
-      c2.count("href='b") == 2 and "(+1 ayat lagi)" in c2 and "<b>Allah</b> (3) …" in c2 and "verse links written: 3" in err)
+check("M2 caps: --max-refs 2 keeps two links on the 3-verse rendering with '+1 ayat lagi'; --max-glosses 1 hides the rest; stats report it",
+      "(3) <a href='b1.1.1'>Genesis 1:1</a>, <a href='b1.1.2'>Genesis 1:2</a> … (+1 ayat lagi)</li>" in c2
+      and "<b>allah-allah</b>" not in c2 and "… dan 1 terjemahan lain." in c2 and "verse links written: 4" in err)
 run("--db", "db.sqlite", "--out", "o/n.dct.mybible", "--max-refs", 0)
 check("M2 --max-refs 0 writes no verse list",
       "Ayat:" not in sqlite3.connect("o/n.dct.mybible").execute("select data from dictionary where word = 'H430'").fetchone()[0])
