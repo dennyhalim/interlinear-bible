@@ -99,10 +99,23 @@ ki, kai, hoti = rows["H3588"][1], rows["G2532"][1], rows["G3754"][1]
 check("conjunctions (all senses CONJ/Conj) keep counts and renderings but get no verse links",
       "<li><b>bahwa</b> (1)</li>" in ki and "<li><b>dan</b> (1)</li>" in kai and "href='b" not in ki + kai and "ayat lagi" not in ki + kai)
 check("a number with a non-conjunction sense (G3754) keeps its links", "href='b40.3.1'" in hoti)
-check("stats report the numbers without links", "2 numbers without links (--no-refs-morph 'conj')" in err)
+check("stats report the numbers without links", "2 numbers without links (2 by --no-refs-morph 'conj', 0 listed in --no-refs-strongs)" in err)
 run("--db", "db.sqlite", "--out", "o/nc.dct.mybible", "--no-refs-morph", "")
 nc = sqlite3.connect("o/nc.dct.mybible").execute("select data from dictionary where word = 'G2532'").fetchone()[0]
 check("--no-refs-morph '' turns the rule off (conjunction links return)", "<li><b>dan</b> (1) <a href='b40.3.1'>" in nc)
+err = run("--db", "db.sqlite", "--out", "o/ls.dct.mybible", "--no-refs-strongs", "g746, H0430 ,H99999")
+ls = {w: d for w, d in sqlite3.connect("o/ls.dct.mybible").execute("select word, data from dictionary")}
+check("--no-refs-strongs: listed numbers lose their links but keep counts; others (G3754) keep them",
+      "href='b" not in ls["H430"] + ls["G746"] and "<li><b>Allah</b> (3)</li>" in ls["H430"] and "<li><b>permulaan</b> (2)</li>" in ls["G746"]
+      and "href='b40.3.1'" in ls["G3754"])
+check("--no-refs-strongs: stats count the listed numbers; a number not in the dictionary is reported",
+      "4 numbers without links (2 by --no-refs-morph 'conj', 2 listed in --no-refs-strongs)" in err and "not in the dictionary: H99999" in err)
+Path("skip.txt").write_text("# skip these\nG3754  # hoti\n", encoding="utf-8")
+run("--db", "db.sqlite", "--out", "o/fl.dct.mybible", "--no-refs-strongs", "skip.txt")
+check("--no-refs-strongs accepts a text file with comments",
+      "href='b" not in sqlite3.connect("o/fl.dct.mybible").execute("select data from dictionary where word = 'G3754'").fetchone()[0])
+err = run("--db", "db.sqlite", "--out", "o/bad.dct.mybible", "--no-refs-strongs", "H853,xyz")
+check("--no-refs-strongs: a bad token stops with a clear error and writes nothing", "'xyz' is not a Strong's number" in err and not os.path.exists("o/bad.dct.mybible"))
 check("M2 no 'more' note when every verse is listed", "ayat lagi" not in h430)
 d.close()
 err = run("--db", "db.sqlite", "--out", "o/c.dct.mybible", "--max-refs", 2, "--max-glosses", 1)

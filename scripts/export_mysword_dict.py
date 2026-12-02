@@ -16,6 +16,7 @@ canonical-order verse links <a href='b43.3.16'>. A number with no ai_gloss yet g
 A Psalm title (verse 0) is linked as verse 1, the verse MySword folds it into.
 Numbers whose every lexicon sense has a brief morph code matching --no-refs-morph (default "conj": conjunctions,
 which occur in nearly every verse) keep their counts and renderings but get no verse links; "" turns this off.
+--no-refs-strongs adds your own list (e.g. "H853,G3588", or a text file of numbers with '#' comments).
 
 Links use the official module's form: <a class='dict' href='#sG756'>G756</a>.
 Source data is CC BY 4.0 (STEPBible); the attribution is written into details.comments.
@@ -44,6 +45,22 @@ def base(s):
     """'H0430G' -> ('H', 430); 'H0122a' -> ('H', 122); anything else -> None."""
     m = BASE.match(s or "")
     return (m[1], int(m[2])) if m else None
+
+
+def parse_numbers(spec):
+    """'H853, g3588' or the path of a text file of such numbers ('#' starts a comment) -> {('H', 853), ('G', 3588)}."""
+    try:
+        text = Path(spec).read_text(encoding="utf-8") if Path(spec).is_file() else spec
+    except OSError:
+        text = spec
+    out = set()
+    for token in re.split(r"[,\s]+", re.sub(r"#.*", "", text).strip()):
+        if token:
+            m = re.fullmatch(r"([HG])0*(\d+)[A-Za-z]?", token, re.I)
+            if not m:
+                sys.exit(f"ERROR: --no-refs-strongs: '{token}' is not a Strong's number like H853 or G3588")
+            out.add((m[1].upper(), int(m[2])))
+    return out
 
 
 def clean_html(text):
@@ -101,6 +118,7 @@ def main():
     ap.add_argument("--version", default="1.0")
     ap.add_argument("--max-refs", type=int, default=20, help="Verse links per rendering, or per entry when it has no renderings (0 = none)")
     ap.add_argument("--no-refs-morph", default="conj", help="Regex on lexicon_entry.morph_brief: numbers whose senses all match get no verse links ('' = off)")
+    ap.add_argument("--no-refs-strongs", default="", help="Numbers that get no verse links: 'H853,G3588' or a text file of numbers")
     ap.add_argument("--max-glosses", type=int, default=8, help="Renderings listed per entry (0 = none)")
     a = ap.parse_args()
 
@@ -126,6 +144,12 @@ def main():
             senses_n[b] += 1
             matching[b] += bool(pat and pat.search(morph or ""))
     nolinks = {b for b in groups if matching[b] == senses_n[b]}      # empty when --no-refs-morph is ""
+    n_morph = len(nolinks)
+    listed = parse_numbers(a.no_refs_strongs) if a.no_refs_strongs else set()
+    if listed - set(groups):
+        print("WARN: --no-refs-strongs numbers not in the dictionary: "
+              + ", ".join(f"{k}{n}" for k, n in sorted(listed - set(groups))), file=sys.stderr)
+    nolinks |= listed & set(groups)
 
     has_ai = src.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ai_gloss'").fetchone() is not None
     query = ("SELECT w.strongs, b.ordinal, b.name, v.chapter, v.verse, " + ("ag.gloss" if has_ai else "NULL") +
@@ -192,7 +216,8 @@ def main():
     print(f"With Indonesian gloss: {with_id}; with English definition: {with_def}; "
           f"never occurring in this Bible: {unused}; words counted: {total_words}", file=sys.stderr)
     print(f"With a rendering table (ai_gloss{'' if has_ai else ' missing'}): {with_render}; verse links written: {link_count} "
-          f"(max {a.max_refs} per rendering); {len(nolinks)} numbers without links (--no-refs-morph '{a.no_refs_morph}')", file=sys.stderr)
+          f"(max {a.max_refs} per rendering); {len(nolinks)} numbers without links "
+          f"({n_morph} by --no-refs-morph '{a.no_refs_morph}', {len(listed & set(groups))} listed in --no-refs-strongs)", file=sys.stderr)
     print(f"(official strong_lite has 14,700 entries) -> {a.out}", file=sys.stderr)
 
 
