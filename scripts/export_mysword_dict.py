@@ -66,7 +66,7 @@ def render(senses, usage, top=8):
             out.append(f"<p><strong>Definition</strong>:</p>{clean_html(meaning)}")
     words, verses, rendered, refs = usage
     out.append(f"<p>Dalam Alkitab ini: <strong>{words}</strong> kata di <strong>{verses}</strong> ayat.</p>")
-    if rendered:
+    if rendered and top > 0:
         shown = rendered.most_common(top)
         more = " …" if len(rendered) > len(shown) else ""
         out.append("<p>Diterjemahkan sebagai: " + ", ".join(f"<b>{html.escape(g)}</b> ({n})" for g, n in shown) + more + "</p>")
@@ -87,7 +87,7 @@ def main():
     ap.add_argument("--description", default="Kamus Strong Ibrani/Yunani (Vox Antiqua)")
     ap.add_argument("--version", default="1.0")
     ap.add_argument("--max-refs", type=int, default=30, help="Verse links per entry (0 = none)")
-    ap.add_argument("--max-glosses", type=int, default=8, help="Renderings listed per entry")
+    ap.add_argument("--max-glosses", type=int, default=8, help="Renderings listed per entry (0 = none)")
     a = ap.parse_args()
 
     if not a.db.is_file() or a.db.stat().st_size == 0:

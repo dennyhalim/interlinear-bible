@@ -97,6 +97,13 @@ check("M2 caps: --max-refs 2 lists two links and '+1 ayat lagi'; --max-glosses 1
 run("--db", "db.sqlite", "--out", "o/n.dct.mybible", "--max-refs", 0)
 check("M2 --max-refs 0 writes no verse list",
       "Ayat:" not in sqlite3.connect("o/n.dct.mybible").execute("select data from dictionary where word = 'H430'").fetchone()[0])
+run("--db", "db.sqlite", "--out", "o/g0.dct.mybible", "--max-glosses", 0)
+g0 = sqlite3.connect("o/g0.dct.mybible").execute("select data from dictionary where word = 'H430'").fetchone()[0]
+check("--max-glosses 0 omits the rendering table (no dangling 'Diterjemahkan sebagai: ...'); verse links stay",
+      "Diterjemahkan" not in g0 and "…" not in g0 and "Ayat:" in g0)
+run("--db", "db.sqlite", "--out", "o/both0.dct.mybible", "--max-glosses", 0, "--max-refs", 0)
+b0 = sqlite3.connect("o/both0.dct.mybible").execute("select data from dictionary where word = 'H430'").fetchone()[0]
+check("both options 0: the entry ends with the usage line", b0.endswith("ayat.</p>"))
 t = sqlite3.connect("db.sqlite"); t.execute("drop table ai_gloss"); t.commit(); t.close()
 err = run("--db", "db.sqlite", "--out", "o/m.dct.mybible")
 m = sqlite3.connect("o/m.dct.mybible").execute("select data from dictionary where word = 'H430'").fetchone()[0]
