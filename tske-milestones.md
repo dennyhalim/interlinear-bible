@@ -1,0 +1,35 @@
+# EPUB export: milestones
+
+Goal: one EPUB 3 file, split into per-chapter XHTML, natural Indonesian text in paragraphs, invisible Strong's links to a
+dictionary, TSKe cross-references read from MySword's separate module (no new table in `interlinear.sqlite`).
+
+| # | Deliverable | Status | Actual output / test result | Next |
+|---|---|---|---|---|
+| M0 | Decisions (cross-ref source, caps, scope) | Partly done | Source = MySword `tske.cmt.mybible`. Open: ref cap, headings, licence | See "Open decisions" |
+| M0.5 | `scripts/inspect_tske.py` | Done | Run on TSKe v1.2: 31,799 rows, 1,224 chapters, 638,038 refs, 83,119 ranges (341 cross-chapter), 493 Strong's links, refs/verse median 16, max 202. Error paths tested | M1 |
+| M1 | `export_epub.py` skeleton: chapters, paragraphs, verse anchors, nav | Todo | | |
+| M2 | Invisible Strong's links + dictionary pages | Todo | | |
+| M3 | Dictionary back-references to verses | Todo | | |
+| M4 | TSKe cross-references in separate per-chapter files (`x/BOOK_NNN.xhtml`), reached from the verse number, with a back link | Todo | | |
+| M5 | CSS/accessibility, size check, README, testkit tests | Todo | | |
+
+## TSKe module facts (verified on the real file)
+
+- Table `commentary(id, book, chapter, fromverse, toverse, data)`; `book` is 1-66 canonical = `CANONICAL_BOOK_ORDER` + 1.
+- One row per verse (`fromverse == toverse`, 30,592 rows, no duplicate keys); `fromverse = 0` is the chapter overview (1,207 rows);
+  `chapter = 0` is a book-level note (35 books).
+- `data` is HTML: `<strong>KJV keyword:</strong>` headings (English words), then links
+  `<a class='bible' href='#b43.3.16'>` or a range `#b47.5.19-47.5.21`. Ranges can cross chapters (341).
+- 493 links inside notes are Strong's links (`#sH2053`), reusable for the dictionary.
+- 41 references point to verse 0 (Psalm titles), 35 rows have no reference at all (plain notes).
+
+## Open decisions
+
+1. **Licence (important).** The module says: copyright Timothy S. Morton; must be distributed free of charge; the copyright
+   notice must accompany every distribution; if placed in a proprietary format it must also be offered separately in an open
+   format by the same party. The EPUB therefore has to be free, carry the notice in its colophon, and the TSKe data should
+   stay obtainable in an open form. Confirm this suits how you plan to share the EPUB.
+2. ~~Per-verse cap~~: cross-references live in separate per-chapter files, so no inline clutter; full list kept unless the size check (M5) says otherwise.
+3. Keep or drop the English keyword headings (they do not match the Indonesian text).
+4. Indonesian book names/abbreviations for link labels (the database has English names only).
+5. Back-reference cap per Strong's entry (300 proposed).
