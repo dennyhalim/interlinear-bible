@@ -21,11 +21,15 @@ Layouts:
 Psalm-style titles (verse 0 in the database) are folded into verse 1 as <TS>title<Ts> (interlinear: as
 blocks), since MySword has no verse 0.
 
+Scope (one of, default the whole Bible): --testament OT|NT, --group torah,gospels_acts,... (comma list of
+torah, historical, wisdom, major_prophets, minor_prophets, gospels_acts, pauline_epistles,
+general_epistles_revelation) or --book GEN,JHN (comma list). The Details OT/NT flags follow the books written.
+
 Usage:
   python3 scripts/export_mysword.py --db output/interlinear.sqlite --out output/exports/id_interlinear.bbl.mybible \
     --language id --layout interlinear --description "Vox Antiqua Interlinear (Indonesian)" --abbreviation VAII
-  python3 scripts/export_mysword.py --db ... --out output/exports/id_natural.bbl.mybible \
-    --language id --layout natural --description "Vox Antiqua (Indonesian, natural)" --abbreviation VAN
+  python3 scripts/export_mysword.py --db ... --out output/exports/id_natural_nt.bbl.mybible \
+    --language id --layout natural --testament NT --description "Vox Antiqua NT (Indonesian, natural)" --abbreviation VANNT
 """
 import argparse
 import re
@@ -164,7 +168,10 @@ def main():
                     help="natural layout: join poetry lines with <br> (default) or a space")
     ap.add_argument("--description", required=True, help="Full module description shown in MySword's module list")
     ap.add_argument("--abbreviation", required=True, help="Short module abbreviation, no spaces (use _ or -)")
-    ap.add_argument("--book", help="Only export one book (canonical 3-letter code), for testing")
+    ap.add_argument("--book", help="Only these books (canonical 3-letter codes, comma-separated, e.g. GEN,JHN)")
+    ap.add_argument("--group", help="Only these thematic groups (comma-separated): torah, historical, wisdom, "
+                                    "major_prophets, minor_prophets, gospels_acts, pauline_epistles, general_epistles_revelation")
+    ap.add_argument("--testament", help="Only one testament: OT or NT")
     args = ap.parse_args()
 
     if " " in args.abbreviation:
@@ -174,11 +181,13 @@ def main():
         print(f"ERROR: database missing or empty: {args.db.resolve()}", file=sys.stderr)
         sys.exit(1)
 
+    src_conn = sqlite3.connect(args.db)
+    books = bec.select_books(bec.get_books(src_conn), args.book, args.group, args.testament)   # exits before any file is made
+
     args.out.parent.mkdir(parents=True, exist_ok=True)
     if args.out.exists():
         args.out.unlink()
 
-    src_conn = sqlite3.connect(args.db)
     out_conn = sqlite3.connect(args.out)
     out_cur = out_conn.cursor()
     out_cur.execute(
@@ -190,12 +199,6 @@ def main():
         "CREATE TABLE Bible (Book INT, Chapter INT, Verse INT, Scripture TEXT, PRIMARY KEY(Book,Chapter,Verse))"
     )
 
-    books = bec.get_books(src_conn)
-    if args.book:
-        books = [b for b in books if b[1] == args.book.upper()]
-        if not books:
-            print(f"ERROR: book '{args.book}' not found", file=sys.stderr)
-            sys.exit(1)
     has_ot = any(b[3] == "OT" for b in books)
     has_nt = any(b[3] == "NT" for b in books)
 
@@ -233,7 +236,10 @@ def main():
     out_cur.execute("CREATE INDEX BookChapterVerseIndex ON Bible (Book, Chapter, Verse)")
     out_conn.commit()
 
-    print(f"\nWrote {len(chapters)} chapters, {verse_count} verses -> {args.out}", file=sys.stderr)
+    scope = (f"group {args.group}" if args.group else f"testament {args.testament.upper()}" if args.testament
+             else f"book {args.book}" if args.book else "whole Bible")
+    print(f"\nScope: {scope} ({len(books)} books; OT={int(has_ot)} NT={int(has_nt)})", file=sys.stderr)
+    print(f"Wrote {len(chapters)} chapters, {verse_count} verses -> {args.out}", file=sys.stderr)
     if skipped:
         print(f"  {skipped} verses skipped (no content for layout '{args.layout}')", file=sys.stderr)
     print("Copy to a .bbl.mybible file in MySword's modules/bibles folder to use.", file=sys.stderr)

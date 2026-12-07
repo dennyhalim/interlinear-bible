@@ -12,6 +12,9 @@ fallback order used elsewhere in this project, e.g. the read API):
   -> translated lexicon gloss (language-specific, dictionary-level)
   -> English lexicon gloss
   -> source dataset's own gloss (TAHOT's Hebrew gloss_source column)
+
+Book selection (select_books): one of --book (comma list), --group (comma list of BOOK_GROUPS keys) or
+--testament (OT/NT), the same names as the stage 3 and 4 scripts.
 """
 import json
 import re
@@ -35,6 +38,18 @@ CANONICAL_BOOK_ORDER = [
     "1PE", "2PE", "1JN", "2JN", "3JN", "JUD", "REV",
 ]
 
+# Thematic groups, same keys as generate_ai_glosses.py / generate_verse_translations.py.
+BOOK_GROUPS = {
+    "torah": ["GEN", "EXO", "LEV", "NUM", "DEU"],
+    "historical": ["JOS", "JDG", "RUT", "1SA", "2SA", "1KI", "2KI", "1CH", "2CH", "EZR", "NEH", "EST"],
+    "wisdom": ["JOB", "PSA", "PRO", "ECC", "SNG"],
+    "major_prophets": ["ISA", "JER", "LAM", "EZK", "DAN"],
+    "minor_prophets": ["HOS", "JOL", "AMO", "OBA", "JON", "MIC", "NAM", "HAB", "ZEP", "HAG", "ZEC", "MAL"],
+    "gospels_acts": ["MAT", "MRK", "LUK", "JHN", "ACT"],
+    "pauline_epistles": ["ROM", "1CO", "2CO", "GAL", "EPH", "PHP", "COL", "1TH", "2TH", "1TI", "2TI", "TIT", "PHM"],
+    "general_epistles_revelation": ["HEB", "JAS", "1PE", "2PE", "1JN", "2JN", "3JN", "JUD", "REV"],
+}
+
 
 def connect(path):
     """Open an existing, built interlinear DB; fail clearly instead of silently
@@ -52,6 +67,36 @@ def get_books(conn):
     cur = conn.cursor()
     cur.execute("SELECT book_id, code, name, testament, ordinal FROM book ORDER BY ordinal")
     return cur.fetchall()
+
+
+def select_books(books, book=None, group=None, testament=None):
+    """Filter get_books() rows by ONE of: book (comma list of 3-letter codes), group (comma list of BOOK_GROUPS keys)
+    or testament ('OT'/'NT'); none given returns all. Canonical order is kept. Exits with a clear message on a
+    conflict, an unknown name, or an empty result."""
+    given = [name for name, val in (("--book", book), ("--group", group), ("--testament", testament)) if val]
+    if len(given) > 1:
+        sys.exit(f"ERROR: only one of --book/--group/--testament may be given at once, got: {', '.join(given)}")
+    if group:
+        keys = [k.strip().lower() for k in group.split(",") if k.strip()]
+        bad = [k for k in keys if k not in BOOK_GROUPS]
+        if bad:
+            sys.exit(f"ERROR: unknown --group {', '.join(bad)}. Valid groups: {', '.join(BOOK_GROUPS)}")
+        codes = {c for k in keys for c in BOOK_GROUPS[k]}
+    elif book:
+        codes = {b.strip().upper() for b in book.split(",") if b.strip()}
+        unknown = sorted(codes - {b[1] for b in books})
+        if unknown:
+            sys.exit(f"ERROR: unknown book(s): {', '.join(unknown)}")
+    elif testament:
+        if testament.upper() not in ("OT", "NT"):
+            sys.exit(f"ERROR: --testament must be 'OT' or 'NT', got '{testament}'")
+        codes = {b[1] for b in books if b[3] == testament.upper()}
+    else:
+        return books
+    chosen = [b for b in books if b[1] in codes]
+    if not chosen:
+        sys.exit("ERROR: no matching books in this database")
+    return chosen
 
 
 def get_verses_for_book(conn, book_id):
