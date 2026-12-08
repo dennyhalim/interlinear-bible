@@ -10,8 +10,8 @@ dictionary, TSKe cross-references read from MySword's separate module (no new ta
 | M1 | `export_epub.py` + `book_names_id.py`: chapters, paragraphs, poetry, Psalm titles, verse anchors, nav, colophon | Done on toy data | `testkit/test_epub.py`: 23/23 pass, incl. real EPUBCheck 5.4.0 (0 messages). Not yet run on the real database | Run on GEN, PSA, JHN, then M2 |
 | M2 | Invisible Strong's links + dictionary pages (`epub_dict.py`) | Done on toy and synthetic full-size data | Tags never shown; word before a tag is the link; entries with original word, translit, Indonesian and English gloss | Run on real data |
 | M3 | Dictionary back-references, `--max-refs` (default 300, 0 = all), exemptions: conjunctions + `sources/no-refs.txt` | Done on toy and synthetic full-size data | `testkit/test_epub.py` 39/39 incl. EPUBCheck. Synthetic full size (66 books, 1,189 chapters, 30,914 verses, 432,796 words): 4 s, 3.7 MB, 1,243 files, EPUBCheck 0 messages; dictionary 11,069 entries in 48 files (largest 205 KB), chapters up to 21 KB | Real data, then M4 |
-| M4 | Licence page with Morton's notice read verbatim from the module + TSKe cross-references in separate per-chapter files (`x/BOOK_NNN.xhtml`), reached from the verse number, with a back link | Todo | | |
-| M5 | CSS/accessibility, size check, README, testkit tests | Todo | | |
+| M4 | Licence page (Morton's notice verbatim from the module) + TSKe cross-references in `x/BOOK_NNN.xhtml`, reached from the verse number, `--tske`, `--tske-url` | Done on toy and synthetic full-size data | `testkit/test_epub_xref.py` 23/23, `test_epub.py` 39/39, EPUBCheck 0 messages. Real TSKe module parsed: 30,592 verse rows, 632,328 refs, 629,400 kept (2,673 duplicates, 255 self refs dropped). Synthetic full size with real TSKe verse structure: 7 s, 9.5 MB (about +5.8 MB zipped for cross-references), 2,433 files, largest chapter file 153 KB, largest x file 185 KB, EPUBCheck 0 messages | Real data, then M5 |
+| M5 | CSS/accessibility pass, README section, test in a real reader (Calibre), final size check | Todo | | |
 
 ## TSKe module facts (verified on the real file)
 
@@ -25,7 +25,7 @@ dictionary, TSKe cross-references read from MySword's separate module (no new ta
 
 ## Open decisions
 
-1. **Licence (decided: follow it; implement in M4).** The module says: copyright Timothy S. Morton; must be distributed free of charge; the copyright
+1. **Licence (decided: follow it; implemented in M4).** The module says: copyright Timothy S. Morton; must be distributed free of charge; the copyright
    notice must accompany every distribution; if placed in a proprietary format it must also be offered separately in an open
    format by the same party. The EPUB therefore has to be free, carry the notice in its colophon, and the TSKe data should
    stay obtainable in an open form. Confirm this suits how you plan to share the EPUB.

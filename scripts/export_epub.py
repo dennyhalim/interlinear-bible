@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
 Export the natural Indonesian Bible as one EPUB 3 file: reading text (M1), invisible Strong's links and dictionary
-pages (M2), and back-references from each dictionary entry to its verses (M3, see epub_dict.py).
+pages (M2), back-references from each dictionary entry to its verses (M3, see epub_dict.py), and TSKe
+cross-references in separate per-chapter files with the module's licence page (M4, see epub_xref.py).
 
 One XHTML file per chapter (ch/GEN_001.xhtml), a navigation document (testament > book > chapter), a title page and a
 colophon, all inside a single .epub (a zip; written directly, no pandoc, so every id and link is under our control).
@@ -17,6 +18,11 @@ Usage:
   export_epub.py --db output/interlinear.sqlite --out output/exports/vox_antiqua.epub
   export_epub.py --db ... --out ... --book GEN,PSA      (or --testament NT) to test on a few books first
   export_epub.py --db ... --out ... --max-refs 100 --no-refs-file sources/no-refs.txt
+  export_epub.py --db ... --out ... --tske tske.cmt.mybible --tske-url https://example.org/tske.cmt.mybible
+
+With --tske the verse number of every verse that has cross-references links to its entry in x/BOOK_NNN.xhtml (the
+reading text itself carries no cross-reference markup). TSKe's licence requires the EPUB to be free of charge, its
+notice to travel with it (written to lisensi.xhtml) and the TSKe text to be offered separately in an open format.
 """
 import argparse
 import re
@@ -32,6 +38,7 @@ from xml.sax.saxutils import escape, quoteattr
 sys.path.insert(0, str(Path(__file__).parent))
 import bible_export_common as bec
 import epub_dict
+import epub_xref
 from book_names_id import name_id
 
 LANG_DEFAULT = "id"
@@ -47,6 +54,9 @@ p.poetry { padding-left: 2em; text-indent: -2em; }
 p.st { text-align: center; font-style: italic; }
 p.c { text-align: center; }
 sup.vn { font-size: .65em; line-height: 0; font-weight: bold; margin-right: .15em; }
+sup.vn a { color: inherit; text-decoration: none; }
+sup.vn a:focus, sup.vn a:hover { outline: 2px solid currentColor; outline-offset: 1px; }
+section.xr { margin: 0 0 1em; }
 a.s { color: inherit; text-decoration: none; border-bottom: 1px dotted currentColor; }
 a.s:focus, a.s:hover { outline: 2px solid currentColor; outline-offset: 1px; }
 section.en { margin: 0 0 1.4em; }
@@ -167,7 +177,7 @@ def render_chapter(conn, code, book_name, chapter, verses, first, lang, entry_fi
     return f'<section epub:type="chapter">{"".join(html)}</section>'
 
 
-def nav_html(entries, dict_sections, lang):
+def nav_html(entries, dict_sections, lang, extra=()):
     """entries: [(testament_label, [(book_name, [(chapter, href)])])]; dict_sections: [(label, [(text, href)])]."""
     out = ['<nav epub:type="toc" id="toc"><h1>Daftar Isi</h1><ol><li><a href="title.xhtml">Judul</a></li>']
     for label, books in entries:
@@ -180,6 +190,7 @@ def nav_html(entries, dict_sections, lang):
     for label, links in dict_sections:
         out.append(f"<li><span>{escape(label)}</span><ol>"
                    + "".join(f'<li><a href="{href}">{escape(text)}</a></li>' for text, href in links) + "</ol></li>")
+    out.extend(f'<li><a href="{href}">{escape(text)}</a></li>' for text, href in extra)
     out.append('<li><a href="colophon.xhtml">Sumber dan Lisensi</a></li></ol></nav>')
     out.append('<nav epub:type="landmarks" hidden="hidden"><h2>Landmarks</h2><ol>'
                '<li><a epub:type="titlepage" href="title.xhtml">Judul</a></li>'
@@ -191,7 +202,7 @@ def opf_xml(title, author, lang, items, modified):
     ident = uuid.uuid5(uuid.NAMESPACE_URL, f"vox-antiqua:{title}:{lang}")
     manifest = "".join(
         f'<item id="{i}" href="{h}" media-type="{m}"{f" properties={quoteattr(p)}" if p else ""}/>' for i, h, m, p, _ in items)
-    spine = "".join(f'<itemref idref="{i}"/>' for i, _, _, _, s in items if s)
+    spine = "".join(f'<itemref idref="{i}"' + (' linear="no"' if s == "no" else "") + "/>" for i, _, _, _, s in items if s)
     return ('<?xml version="1.0" encoding="utf-8"?>\n'
             f'<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid" xml:lang="{lang}">'
             '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
@@ -224,6 +235,7 @@ def select_books(conn, book_arg, testament):
 
 def build(conn, books, a):
     stats, chapters_total, anchors = Counter(), 0, set()
+    chapter_hrefs, book_names = {}, {}
     dic = epub_dict.build_dictionary(conn, {b[1] for b in books}, a.language, a.max_refs, a.no_refs_file, a.dict_kb * 1024)
     entry_file = dic["entry_file"]
     items = [("nav", "nav.xhtml", "application/xhtml+xml", "nav", False),
@@ -234,7 +246,7 @@ def build(conn, books, a):
     nav_entries = {"OT": ("Perjanjian Lama", []), "NT": ("Perjanjian Baru", [])}
 
     for book_id, code, name, testament, _ in books:
-        book_name = name_id(code, name)
+        book_name = book_names[code] = name_id(code, name)
         by_chapter = {}
         for verse_id, chapter, verse in bec.get_verses_for_book(conn, book_id):
             by_chapter.setdefault(chapter, []).append((verse_id, verse))
@@ -243,6 +255,7 @@ def build(conn, books, a):
             href = f"ch/{code}_{chapter:03d}.xhtml"
             body = render_chapter(conn, code, book_name, chapter, verses, n == 0, a.language, entry_file, stats, anchors)
             files[href] = page(f"{book_name} {chapter}", body, a.language, css="../style.css")
+            chapter_hrefs[(code, chapter)] = href
             items.append((f"c-{code}-{chapter:03d}", href, "application/xhtml+xml", None, True))
             chapter_links.append((chapter, href))
         chapters_total += len(chapter_links)
@@ -254,10 +267,31 @@ def build(conn, books, a):
         files[href] = page(title, body, a.language, css="../style.css")
         items.append((f"d-{href[5:-6]}", href, "application/xhtml+xml", None, True))
         sections[href[5]][1].append((label, href))
+    extra_nav, colophon = [], list(COLOPHON)
+    if a.tske:                                                # M4: cross-references + the module's licence page
+        tconn = epub_xref.open_tske(a.tske)
+        xr, xstats = epub_xref.collect(tconn, {b[1] for b in books}, anchors)
+        lic_title, lic_paragraphs = epub_xref.licence(tconn)
+        tconn.close()
+        for (code, chapter), href in chapter_hrefs.items():   # canonical order
+            verses = xr.get((code, chapter))
+            if not verses:
+                continue
+            files[href] = epub_xref.link_verses(files[href].decode("utf-8"), code, chapter, verses).encode("utf-8")
+            xhref = f"x/{code}_{chapter:03d}.xhtml"
+            files[xhref] = page(f"Rujukan silang {book_names[code]} {chapter}",
+                                epub_xref.page_body(code, book_names[code], chapter, verses), a.language, css="../style.css")
+            items.append((f"x-{code}-{chapter:03d}", xhref, "application/xhtml+xml", None, "no"))   # reached by links only
+            stats["xref_pages"] += 1
+        files["lisensi.xhtml"] = page("Lisensi TSKe", epub_xref.licence_body(lic_title, lic_paragraphs, a.tske_url), a.language)
+        items.append(("lisensi", "lisensi.xhtml", "application/xhtml+xml", None, True))
+        extra_nav.append(("Lisensi TSKe", "lisensi.xhtml"))
+        colophon.append(f"Rujukan silang: {lic_title} oleh Timothy S. Morton. EPUB ini dibagikan gratis; lihat halaman Lisensi TSKe.")
+        stats.update({f"xref_{k}": v for k, v in xstats.items()})
     entries = [e for e in nav_entries.values() if e[1]]
-    files["nav.xhtml"] = nav_html(entries, [s for s in sections.values() if s[1]], a.language)
+    files["nav.xhtml"] = nav_html(entries, [s for s in sections.values() if s[1]], a.language, extra_nav)
     files["colophon.xhtml"] = page("Sumber dan Lisensi", "<h1>Sumber dan Lisensi</h1>" + "".join(
-        f"<p>{escape(t)}</p>" for t in COLOPHON), a.language)
+        f"<p>{escape(t)}</p>" for t in colophon), a.language)
     items.append(("colophon", "colophon.xhtml", "application/xhtml+xml", None, True))
     stats["chapters"] = chapters_total
     stats.update({f"dict_{k}": v for k, v in dic["stats"].items()})
@@ -292,6 +326,9 @@ def main():
     ap.add_argument("--no-refs-file", type=Path, default=Path("sources/no-refs.txt"),
                     help="Strong's numbers that list no verses, one per line, # comments (default sources/no-refs.txt); "
                          "conjunctions are always exempt")
+    ap.add_argument("--tske", type=Path, help="MySword TSKe module (tske.cmt.mybible) for cross-references; also adds the licence page")
+    ap.add_argument("--tske-url", help="Where you offer the TSKe text separately in an open format (printed on the licence page; "
+                                       "TSKe's licence requires you to offer it)")
     ap.add_argument("--dict-kb", type=int, default=200, help="Target size of one dictionary file in KB (default 200)")
     ap.add_argument("--modified", help="dcterms:modified (UTC, YYYY-MM-DDThh:mm:ssZ); default now. Fix it for reproducible files")
     a = ap.parse_args()
@@ -320,6 +357,15 @@ def main():
         print(f"  NOTE: {stats['dict_no_refs_unused']} numbers in {a.no_refs_file.name} do not occur in this export", file=sys.stderr)
     if stats["dict_dead_refs"]:
         print(f"  WARNING: {stats['dict_dead_refs']} listed verses have no anchor in the chapter files (dead links)", file=sys.stderr)
+    if a.tske:
+        print(f"Cross-references (TSKe): {stats['xref_verses']} verses in {stats['xref_pages']} chapter files | references kept "
+              f"{stats['xref_kept']} of {stats['xref_refs']} ({stats['xref_outside']} outside this export, "
+              f"{stats['xref_no_anchor']} without a verse anchor, {stats['xref_self']} to the verse itself, "
+              f"{stats['xref_duplicate']} duplicates)", file=sys.stderr)
+        print("  LICENCE (TSKe): distribute this EPUB free of charge; the notice is on lisensi.xhtml; you must also offer the "
+              "TSKe text separately in an open format", file=sys.stderr)
+        if not a.tske_url:
+            print("  WARNING: --tske-url not given, so the licence page does not say where that open copy is", file=sys.stderr)
     if stats["fallback"]:
         print("  NOTE: fallback verses are word glosses, not a sentence; run stage 4 for them to read naturally", file=sys.stderr)
     print(f"Wrote {len(files) + 2} files, {a.out.stat().st_size / 1024:.0f} KB -> {a.out}", file=sys.stderr)
