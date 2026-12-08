@@ -207,6 +207,9 @@ check("missing --no-refs-file default is only a note", "not found" in run(epub.m
 # ---- misc output ----
 check("summary: books, chapters, verses, words; verse text counts", "Books: 3 | chapters: 5 | verses: 10" in err and "words:" in err
       and "6 natural translation, 4 joined-gloss fallback, 0 empty" in err)
+check("package report: file count, uncompressed size per part and link count; no big-book note on a toy EPUB",
+      re.search(r"Package: \d+ files \| [\d.]+ MB uncompressed \(chapters [\d.]+, dictionary [\d.]+, other [\d.]+\) \| \d+ links", err)
+      and "slow or seem to hang" not in err)
 check("colophon page carries the sources", "Textus Receptus" in z.read("OEBPS/colophon.xhtml").decode())
 
 # ---- subsets, filters and errors ----

@@ -300,6 +300,23 @@ def build(conn, books, a):
     return files, items, stats, dic["notes"]
 
 
+BIG_MB = 30                       # uncompressed size above which a note about slow readers is printed
+
+
+def package_report(files):
+    """(line, total_mb): file count, uncompressed size per part and link count, to see what makes a package heavy.
+    Readers that load the whole book at once (SumatraPDF) slow down with size and with the number of links."""
+    parts = {"chapters": "ch/", "dictionary": "dict/", "cross-references": "x/"}
+    size, links = Counter(), 0
+    for name, data in files.items():
+        key = next((k for k, pre in parts.items() if name.startswith(pre)), "other")
+        size[key] += len(data)
+        links += data.count(b"<a ")
+    total = sum(size.values()) / 1e6
+    detail = ", ".join(f"{k} {size[k] / 1e6:.1f}" for k in list(parts) + ["other"] if size[k])
+    return f"Package: {len(files) + 2} files | {total:.1f} MB uncompressed ({detail}) | {links} links", total
+
+
 def write_epub(path, files, items, a):
     modified = a.modified or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -368,6 +385,12 @@ def main():
             print("  WARNING: --tske-url not given, so the licence page does not say where that open copy is", file=sys.stderr)
     if stats["fallback"]:
         print("  NOTE: fallback verses are word glosses, not a sentence; run stage 4 for them to read naturally", file=sys.stderr)
+    line, total_mb = package_report(files)
+    print(line, file=sys.stderr)
+    if total_mb > BIG_MB:
+        print(f"  NOTE: over {BIG_MB} MB uncompressed; readers that load the whole book at once (e.g. SumatraPDF) can be very slow "
+              "or seem to hang. To check what is too heavy, export without --tske, with a lower --max-refs, or a few books at a time",
+              file=sys.stderr)
     print(f"Wrote {len(files) + 2} files, {a.out.stat().st_size / 1024:.0f} KB -> {a.out}", file=sys.stderr)
 
 

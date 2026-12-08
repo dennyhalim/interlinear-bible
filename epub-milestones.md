@@ -33,3 +33,19 @@ dictionary, TSKe cross-references read from MySword's separate module (no new ta
 3. ~~English keyword headings~~: dropped.
 4. ~~Indonesian book names~~: `scripts/book_names_id.py` (TB style); skim it against your edition.
 5. ~~Back-reference cap~~: `--max-refs`, default 300. Exemption rule: see `epub_dict.py` (my reading of "same exception": no verse list, count only).
+
+## Open issue: full OT export hangs in SumatraPDF (reported after M4)
+
+NT and Minor Prophets open fine; the OT export (7 MB zipped, part of the verses still glosses) hangs SumatraPDF.
+Cause not confirmed (not reproducible here, no SumatraPDF). Working hypothesis: package weight, because readers that load the
+whole book at once slow down with size and link count. Synthetic comparison (this sandbox, not real data):
+
+| Export | Files | Uncompressed | Links |
+|---|---|---|---|
+| NT with --tske (opens fine for you) | 543 | 17.9 MB | 318k |
+| OT with --tske | 1,897 | 35.0 MB (cross-references 18.5) | 605k |
+| OT without --tske | 967 | 14.9 MB | 221k |
+
+`export_epub.py` now prints a `Package:` line (and a note above 30 MB). Bisect: OT without `--tske`; then Torah only with
+`--tske`; then the same file in Calibre. Decide the fix from the result (per-verse cross-reference cap, split by testament or
+group, or shorter file names).
