@@ -8,9 +8,9 @@ dictionary, TSKe cross-references read from MySword's separate module (no new ta
 | M0 | Decisions (cross-ref source, placement, headings, names) | Done | TSKe from MySword module; xrefs in separate files; English keyword headings dropped; Indonesian (TB) book names and abbreviations | Licence and back-ref cap still open |
 | M0.5 | `scripts/inspect_tske.py` | Done | Run on TSKe v1.2: 31,799 rows, 1,224 chapters, 638,038 refs, 83,119 ranges (341 cross-chapter), 493 Strong's links, refs/verse median 16, max 202. Error paths tested | M1 |
 | M1 | `export_epub.py` + `book_names_id.py`: chapters, paragraphs, poetry, Psalm titles, verse anchors, nav, colophon | Done on toy data | `testkit/test_epub.py`: 23/23 pass, incl. real EPUBCheck 5.4.0 (0 messages). Not yet run on the real database | Run on GEN, PSA, JHN, then M2 |
-| M2 | Invisible Strong's links + dictionary pages | Todo | | |
-| M3 | Dictionary back-references to verses | Todo | | |
-| M4 | TSKe cross-references in separate per-chapter files (`x/BOOK_NNN.xhtml`), reached from the verse number, with a back link | Todo | | |
+| M2 | Invisible Strong's links + dictionary pages (`epub_dict.py`) | Done on toy and synthetic full-size data | Tags never shown; word before a tag is the link; entries with original word, translit, Indonesian and English gloss | Run on real data |
+| M3 | Dictionary back-references, `--max-refs` (default 300, 0 = all), exemptions: conjunctions + `sources/no-refs.txt` | Done on toy and synthetic full-size data | `testkit/test_epub.py` 39/39 incl. EPUBCheck. Synthetic full size (66 books, 1,189 chapters, 30,914 verses, 432,796 words): 4 s, 3.7 MB, 1,243 files, EPUBCheck 0 messages; dictionary 11,069 entries in 48 files (largest 205 KB), chapters up to 21 KB | Real data, then M4 |
+| M4 | Licence page with Morton's notice read verbatim from the module + TSKe cross-references in separate per-chapter files (`x/BOOK_NNN.xhtml`), reached from the verse number, with a back link | Todo | | |
 | M5 | CSS/accessibility, size check, README, testkit tests | Todo | | |
 
 ## TSKe module facts (verified on the real file)
@@ -25,11 +25,11 @@ dictionary, TSKe cross-references read from MySword's separate module (no new ta
 
 ## Open decisions
 
-1. **Licence (important).** The module says: copyright Timothy S. Morton; must be distributed free of charge; the copyright
+1. **Licence (decided: follow it; implement in M4).** The module says: copyright Timothy S. Morton; must be distributed free of charge; the copyright
    notice must accompany every distribution; if placed in a proprietary format it must also be offered separately in an open
    format by the same party. The EPUB therefore has to be free, carry the notice in its colophon, and the TSKe data should
    stay obtainable in an open form. Confirm this suits how you plan to share the EPUB.
 2. ~~Per-verse cap~~: cross-references live in separate per-chapter files, so no inline clutter; full list kept unless the size check (M5) says otherwise.
 3. ~~English keyword headings~~: dropped.
 4. ~~Indonesian book names~~: `scripts/book_names_id.py` (TB style); skim it against your edition.
-5. Back-reference cap per Strong's entry (300 proposed).
+5. ~~Back-reference cap~~: `--max-refs`, default 300. Exemption rule: see `epub_dict.py` (my reading of "same exception": no verse list, count only).

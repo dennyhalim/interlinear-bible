@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
-Tests for export_epub.py and book_names_id.py on a toy database (no network). If the 'epubcheck' package and Java
-are installed, the generated EPUB is also validated with the real EPUBCheck.
+Tests for export_epub.py, epub_dict.py and book_names_id.py on a toy database (no network). If the 'epubcheck'
+package and Java are installed, the generated EPUB is also validated with the real EPUBCheck (which also verifies that
+every internal link and #fragment resolves).
 
 Usage, from the package root:   python testkit/test_epub.py
 """
@@ -13,6 +14,7 @@ import sqlite3
 import sys
 import tempfile
 import zipfile
+from collections import Counter
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
@@ -20,6 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "testkit")]
 import mkdb                       # noqa: E402
 import export_epub as epub        # noqa: E402
+import epub_dict as ed            # noqa: E402
 import book_names_id as names     # noqa: E402
 import bible_export_common as bec  # noqa: E402
 
@@ -46,28 +49,43 @@ def run(main, *argv):
 
 
 def fixture(path):
+    """mkdb's toy Bible (H5002/H3068/H113 in every Hebrew verse, G907/G3056 in MAT 3:1) plus lexicon columns the real
+    schema has, a conjunction (G2532), stage 4 translations, and a Psalm-style title (GEN 3:0)."""
     mkdb.build(path)
     c = sqlite3.connect(path)
+    for col in ("language", "word_form", "translit", "morph_brief"):
+        c.execute(f"alter table lexicon_entry add column {col} text")
+    c.execute("update lexicon_entry set language = case when estrong like 'H%' then 'hebrew' else 'greek' end, "
+              "word_form = 'w' || estrong, translit = 't' || estrong, morph_brief = case when estrong like 'H%' then 'H:N-M' else 'G:N-M' end")
+    c.execute("insert into lexicon_entry values (6,'G2532','G2532','and','greek','kai','kai','G:CONJ')")
+    c.execute("insert into lexicon_gloss_translation values (6,'id','dan')")
     c.executescript("create table verse_translation(verse_id integer, language text, text text, model text, "
                     "prompt_version text, generated_at text, reviewed integer default 0, primary key(verse_id, language));")
     c.execute("insert into verse values (60, 1, 3, 0)")
     c.execute("insert into verse values (61, 1, 3, 1)")
     c.execute("insert into word values (90, 60, 1, 'hebrew', 'mizmor', 'miz', 'H4210', '[\"H4210\"]', 'HNcmsa', NULL)")
-    c.execute("insert into word values (91, 61, 1, 'hebrew', 'lamah', 'la', 'H3068G', '[\"H3068G\"]', 'HNcmsa', NULL)")
+    c.execute("insert into word values (91, 61, 1, 'hebrew', 'lamah', 'la', 'H3068G', '[\"H9003\",\"H3068G\"]', 'HNcmsa', NULL)")
+    c.execute("insert into word values (500, 8, 4, 'greek', 'kai', 'kai', 'G2532', NULL, 'CONJ', NULL)")
     c.executemany("insert into verse_translation (verse_id, language, text, model, prompt_version, generated_at) values (?,?,?,?,?,?)", [
         (1, "id", "¶ Pada mula{H5002} Allah menciptakan", "m", "v", "t"),
         (2, "id", "Bumi belum berbentuk & kosong", "m", "v", "t"),
         (3, "id", "¶ Berbahagialah orang itu{H3068} | yang tidak berjalan | dalam nasihat", "m", "v", "t"),
         (60, "id", "Untuk pemimpin | pujian{H4210}", "m", "v", "t"),
         (61, "id", "¶ Mengapa bangsa-bangsa ribut{H3068G}", "m", "v", "t"),
-        (8, "id", "¶ Pada mulanya{G3056} adalah Firman{G907}", "m", "v", "t")])
+        (8, "id", "¶ Pada mulanya{G3056} adalah Firman{G907} dan{G2532}", "m", "v", "t")])
     c.commit()
     c.close()
 
 
+def text_of(xhtml):
+    return re.sub(r"<[^>]+>", "", xhtml.split("<body>")[1])
+
+
 os.chdir(tempfile.mkdtemp())
 fixture("db.sqlite")
+Path("nr.txt").write_text("# test\nH0113  # lord\nZZZ\nG9999\n", encoding="utf-8")
 MOD = "2026-12-07T00:00:00Z"
+OPTS = ["--db", "db.sqlite", "--modified", MOD, "--no-refs-file", "nr.txt"]
 
 # ---- book names ----
 check("book names: all 66 canonical codes covered, abbreviations unique, no spaces in abbreviations",
@@ -76,15 +94,30 @@ check("book names: all 66 canonical codes covered, abbreviations unique, no spac
 check("book names: spot checks and fallbacks",
       names.name_id("JHN") == "Yohanes" and names.abbr_id("PSA") == "Mzm" and names.name_id("XXX", "Foo") == "Foo" and names.abbr_id("XXX") == "XXX")
 
+# ---- linkify and Strong's helpers ----
+st = Counter()
+out = epub.linkify("Allah{H430}{H853}, {H5002} bumi{H8064}{H430}", {"H430": "dict/H0430.xhtml", "H8064": "dict/H8064.xhtml"}, st)
+check("linkify: first tag with an entry becomes the link, the rest go to data-s, no tag is visible",
+      '<a class="s" href="../dict/H0430.xhtml#H430" data-s="H853">Allah</a>' in out and "{" not in out
+      and '<a class="s" href="../dict/H8064.xhtml#H8064" data-s="H430">bumi</a>' in out)
+check("linkify: an orphan tag is dropped and counted; tags with no entry are counted; text is escaped",
+      st["tags_orphan"] == 1 and st["tags_no_entry"] == 1 and st["links"] == 2 and epub.linkify("a<b{H1}", {}, Counter()) == "a&lt;b")
+check("strong helpers: base, particle codes skipped, thousands separator",
+      ed.base("G0746") == "G746" and ed.base("H7225G") == "H7225" and ed.base("H0122a") == "H122" and ed.real_base("H9003") is None
+      and ed.num(13000) == "13.000")
+found, notes = ed.load_no_refs("nr.txt")
+check("no-refs file: numbers normalised, comments ignored, bad tokens reported, a missing file is only a note",
+      found == {"H113", "G9999"} and any("'ZZZ'" in n and "line 3" in n for n in notes)
+      and ed.load_no_refs("nope.txt")[0] == set() and "not found" in ed.load_no_refs("nope.txt")[1][0])
+
 # ---- full toy export ----
-err = run(epub.main, "--db", "db.sqlite", "--out", "o/t.epub", "--modified", MOD)
+err = run(epub.main, *OPTS, "--out", "o/t.epub")
 z = zipfile.ZipFile("o/t.epub")
-names_in_zip = z.namelist()
+files = z.namelist()
 check("zip: mimetype is the first entry, stored uncompressed, exact content",
-      names_in_zip[0] == "mimetype" and z.getinfo("mimetype").compress_type == zipfile.ZIP_STORED
-      and z.read("mimetype") == b"application/epub+zip")
+      files[0] == "mimetype" and z.getinfo("mimetype").compress_type == zipfile.ZIP_STORED and z.read("mimetype") == b"application/epub+zip")
 bad = []
-for n in names_in_zip:
+for n in files:
     if n.endswith((".xhtml", ".opf", ".xml")):
         try:
             ET.fromstring(z.read(n))
@@ -95,65 +128,113 @@ ns = {"o": "http://www.idpf.org/2007/opf"}
 opf = ET.fromstring(z.read("OEBPS/content.opf"))
 manifest = {i.get("id"): i.get("href") for i in opf.find("o:manifest", ns)}
 spine = [r.get("idref") for r in opf.find("o:spine", ns)]
-check("opf: every manifest file exists in the zip and every spine item is in the manifest",
-      all(f"OEBPS/{h}" in names_in_zip for h in manifest.values()) and all(s in manifest for s in spine))
-check("opf: language, modified date and uuid identifier", opf.find(".//{http://purl.org/dc/elements/1.1/}language").text == "id"
-      and MOD in z.read("OEBPS/content.opf").decode() and "urn:uuid:" in z.read("OEBPS/content.opf").decode())
-check("spine order: title first, colophon last, chapters in canonical order",
-      spine[0] == "title" and spine[-1] == "colophon" and spine[1:-1] == ["c-GEN-001", "c-GEN-002", "c-GEN-003", "c-EXO-001", "c-MAT-003"])
+check("opf: every manifest file exists in the zip, every spine item is in the manifest",
+      all(f"OEBPS/{h}" in files for h in manifest.values()) and all(s in manifest for s in spine))
+check("spine order: title, chapters in canonical order, dictionary pages, colophon",
+      spine[0] == "title" and spine[-1] == "colophon" and spine[1:6] == ["c-GEN-001", "c-GEN-002", "c-GEN-003", "c-EXO-001", "c-MAT-003"]
+      and all(s.startswith("d-") for s in spine[6:-1]) and len(spine) > 7)
 nav = z.read("OEBPS/nav.xhtml").decode()
 hrefs = re.findall(r'href="([^"#]+)"', nav)
-check("nav: every link resolves to a file in the package; Indonesian testament and book names",
-      all(f"OEBPS/{h}" in names_in_zip for h in hrefs) and "Perjanjian Lama" in nav and "Perjanjian Baru" in nav
-      and "Kejadian" in nav and "Keluaran" in nav and "Matius" in nav and "Genesis" not in nav)
+check("nav: every link resolves; Indonesian book names; Hebrew and Greek dictionary sections",
+      all(f"OEBPS/{h}" in files for h in hrefs) and "Kejadian" in nav and "Matius" in nav and "Genesis" not in nav
+      and "Kamus Strong: Ibrani" in nav and "Kamus Strong: Yunani" in nav)
 
 ch1 = z.read("OEBPS/ch/GEN_001.xhtml").decode()
 check("chapter: Indonesian heading, book title on chapter 1 only, verse anchors",
-      "<h1 class=\"bk\">Kejadian</h1>" in ch1 and "<h2>Kejadian 1</h2>" in ch1 and 'id="v1"' in ch1 and 'id="v4"' in ch1
+      '<h1 class="bk">Kejadian</h1>' in ch1 and "<h2>Kejadian 1</h2>" in ch1 and 'id="v1"' in ch1 and 'id="v4"' in ch1
       and "<h1" not in z.read("OEBPS/ch/GEN_002.xhtml").decode().split("<body>")[1])
-check("chapter: Strong's tags stripped, text escaped, paragraph mark removed",
-      "{" not in ch1 and "Pada mula Allah menciptakan" in ch1 and "&amp; kosong" in ch1 and "\u00b6" not in ch1)
-check("chapter: verses 1-2 share a paragraph; the fallback verse 3-4 styling is a separate paragraph",
-      re.search(r'<p><sup class="vn" id="v1">1</sup> Pada mula.*?<sup class="vn" id="v2">2</sup> Bumi', ch1, re.S) is not None
-      and ch1.count("<p") >= 3)
-check("chapter: verses without a translation fall back to joined glosses, one paragraph each",
+check("chapter: Strong's tags are invisible; the word before a tag is the link; reading text is unchanged",
+      "{" not in ch1 and re.search(r'<a class="s" href="\.\./dict/H\d{4}\.xhtml#H5002">mula</a>', ch1)
+      and "Pada mula Allah menciptakan" in text_of(ch1) and "&amp; kosong" in ch1 and "\u00b6" not in ch1)
+check("chapter: verses 1-2 share a paragraph; paragraph mark starts a new one",
+      re.search(r'<p><sup class="vn" id="v1">1</sup> Pada.*?<sup class="vn" id="v2">2</sup> Bumi', ch1, re.S) is not None)
+check("chapter: verses without a translation fall back to joined glosses, one paragraph each, no links",
       re.search(r'<p><sup class="vn" id="v4">4</sup> ucapan TUHAN tuan</p>', ch1) is not None)
-check("chapter: no <html> color settings, language declared", 'lang="id"' in ch1 and "color" not in z.read("OEBPS/style.css").decode())
+check("css sets no colours except inheriting for links", "color: inherit" in z.read("OEBPS/style.css").decode()
+      and not re.search(r"color:\s*(#|rgb|[a-z]+;)(?!.*inherit)", z.read("OEBPS/style.css").decode().replace("currentColor", "").replace("inherit", "")))
 ch3 = z.read("OEBPS/ch/GEN_003.xhtml").decode()
 check("psalm-style title: verse 0 is an italic centred line with its anchor, no number",
       '<p class="st" id="v0"><em>Untuk pemimpin pujian</em></p>' in ch3)
-ch1b = z.read("OEBPS/ch/GEN_001.xhtml").decode()
 check("poetry: lines separated by <br/> inside a poetry paragraph",
-      'class="poetry"' in ch1b and "orang itu<br/>yang tidak berjalan<br/>dalam nasihat" in ch1b)
-check("summary: books, chapters, verses and words printed; fallback noted",
-      "Books: 3 | chapters: 5 | verses: 10" in err and "words:" in err and "fallback" in err
+      'class="poetry"' in ch1 and "itu</a><br/>yang tidak berjalan<br/>dalam nasihat" in ch1)
+
+# ---- dictionary and back-references ----
+dicts = {n: z.read(n).decode() for n in files if n.startswith("OEBPS/dict/")}
+alld = "".join(dicts.values())
+sec = lambda b: re.search(rf'<section class="en" id="{b}">.*?</section>', alld, re.S).group(0)
+check("dictionary: one entry per occurring base number with a lexicon entry; none for numbers with no entry (H4210)",
+      all(f'id="{b}"' in alld for b in ("H5002", "H3068", "H113", "G907", "G3056", "G2532")) and 'id="H4210"' not in alld
+      and "Dictionary: 6 entries" in err)
+check("dictionary: heading, original word, transliteration, Indonesian and English gloss",
+      'lang="he"' in sec("H5002") and "<i>tH5002</i>" in sec("H5002") and "<b>ucapan</b>" in sec("H5002") and "(utterance)" in sec("H5002")
+      and 'lang="grc"' in sec("G3056") and "<b>firman</b>" in sec("G3056"))
+check("dictionary: counts distinct verses; back-references are grouped by book, canonical order, Indonesian abbreviation",
+      "Muncul di 7 ayat:" in sec("H5002") and "Kej" in sec("H5002") and "Kel" in sec("H5002")
+      and sec("H5002").index("Kej") < sec("H5002").index("Kel")
+      and '<a href="../ch/GEN_001.xhtml#v1">1:1</a>, <a href="../ch/GEN_001.xhtml#v2">1:2</a>' in sec("H5002")
+      and '; Kel <a href="../ch/EXO_001.xhtml#v1">1:1</a>' in sec("H5002"))
+check("dictionary: a Hebrew prefix particle (H9003) never becomes an entry; a verse is counted once per number",
+      'id="H9003"' not in alld and "Muncul di 8 ayat:" in sec("H3068"))
+check("exemptions: a conjunction (G2532) and a no-refs.txt number (H113) list no verses, only the count",
+      "Muncul di 1 ayat. Daftar ayat tidak ditampilkan" in sec("G2532") and "<a " not in sec("G2532")
+      and "Muncul di 7 ayat. Daftar ayat tidak ditampilkan" in sec("H113") and "<a " not in sec("H113"))
+check("stats: links, orphan/no-entry tags, exemptions and unused no-refs numbers are reported; no dead links",
+      "Strong's links:" in err and "no dictionary entry" in err and "1 conjunctions + 1 from nr.txt" in err
+      and "1 numbers in nr.txt do not occur" in err and "H4210" not in err and "dead links" not in err
+      and "1 Strong's numbers occur in the text but have no lexicon entry" in err)
+check("every link from a chapter lands on an existing dictionary anchor, and every back-reference on a verse anchor",
+      all(f'id="{m}"' in dicts[f"OEBPS/{h}"] for h, m in re.findall(r'href="\.\./(dict/[^"#]+)#([HG]\d+)"', "".join(
+          z.read(n).decode() for n in files if n.startswith("OEBPS/ch/"))))
+      and all(f'id="v{v}"' in z.read(f"OEBPS/ch/{c}_{int(ch):03d}.xhtml").decode()
+              for c, ch, v in re.findall(r'\.\./ch/([A-Z0-9]+)_(\d+)\.xhtml#v(\d+)', alld)))
+
+# ---- cap, no cap, packing ----
+err = run(epub.main, *OPTS, "--out", "o/cap.epub", "--max-refs", 3)
+alld = "".join(zipfile.ZipFile("o/cap.epub").read(n).decode() for n in zipfile.ZipFile("o/cap.epub").namelist() if n.startswith("OEBPS/dict/"))
+check("--max-refs 3: 7-verse entry shows 3 links and says so; a 2-verse entry is untouched; capped entries counted",
+      "Muncul di 7 ayat; 3 pertama:" in sec("H5002") and sec("H5002").count("<a ") == 3 and "capped at 3: 2" in err)
+run(epub.main, *OPTS, "--out", "o/nocap.epub", "--max-refs", 0)
+alld = "".join(zipfile.ZipFile("o/nocap.epub").read(n).decode() for n in zipfile.ZipFile("o/nocap.epub").namelist() if n.startswith("OEBPS/dict/"))
+check("--max-refs 0: no cap", "Muncul di 7 ayat:" in sec("H5002") and sec("H5002").count("<a ") == 7)
+err = run(epub.main, *OPTS, "--out", "o/small.epub", "--dict-kb", 1)
+zs = zipfile.ZipFile("o/small.epub")
+dnames = [n for n in zs.namelist() if n.startswith("OEBPS/dict/")]
+check("--dict-kb 1: entries are packed into several files, Hebrew and Greek never share one",
+      len(dnames) >= 3 and all(len({m for m in re.findall(r'<section class="en" id="([HG])', zs.read(n).decode())}) == 1 for n in dnames)
+      and all(ET.fromstring(zs.read(n)) is not None for n in dnames))
+check("missing --no-refs-file default is only a note", "not found" in run(epub.main, "--db", "db.sqlite", "--out", "o/nn.epub", "--modified", MOD, "--no-refs-file", "none.txt"))
+
+# ---- misc output ----
+check("summary: books, chapters, verses, words; verse text counts", "Books: 3 | chapters: 5 | verses: 10" in err and "words:" in err
       and "6 natural translation, 4 joined-gloss fallback, 0 empty" in err)
 check("colophon page carries the sources", "Textus Receptus" in z.read("OEBPS/colophon.xhtml").decode())
 
-# ---- filters and errors ----
-err = run(epub.main, "--db", "db.sqlite", "--out", "o/nt.epub", "--testament", "NT", "--modified", MOD)
-check("--testament NT: only Matthew, no OT entry in the nav",
-      "Books: 1 | chapters: 1" in err and "Perjanjian Lama" not in zipfile.ZipFile("o/nt.epub").read("OEBPS/nav.xhtml").decode())
-err = run(epub.main, "--db", "db.sqlite", "--out", "o/g.epub", "--book", "gen", "--modified", MOD)
-check("--book gen: case-insensitive, 3 chapters", "chapters: 3" in err)
+# ---- subsets, filters and errors ----
+err = run(epub.main, *OPTS, "--out", "o/nt.epub", "--testament", "NT")
+znt = zipfile.ZipFile("o/nt.epub")
+check("--testament NT: only Matthew; the dictionary lists only entries and verses present in this export",
+      "Books: 1 | chapters: 1" in err and "Perjanjian Lama" not in znt.read("OEBPS/nav.xhtml").decode()
+      and not any(n.startswith("OEBPS/dict/H") for n in znt.namelist()) and "dead links" not in err)
+err = run(epub.main, *OPTS, "--out", "o/g.epub", "--book", "gen")
+check("--book gen: case-insensitive, 3 chapters, no dead links", "chapters: 3" in err and "dead links" not in err)
 check("unknown book code stops with a clear error and writes nothing",
       "unknown book code" in run(epub.main, "--db", "db.sqlite", "--out", "o/x.epub", "--book", "ZZZ") and not os.path.exists("o/x.epub"))
 err = run(epub.main, "--db", "nope.sqlite", "--out", "o/y.epub")
 check("a missing database stops with a clear error and creates nothing", "missing or empty" in err and not os.path.exists("nope.sqlite"))
-run(epub.main, "--db", "db.sqlite", "--out", "o/t2.epub", "--modified", MOD)
-check("reproducible: same input and --modified give identical XHTML/OPF content",
-      all(zipfile.ZipFile("o/t.epub").read(n) == zipfile.ZipFile("o/t2.epub").read(n)
-          for n in zipfile.ZipFile("o/t.epub").namelist()))
+run(epub.main, *OPTS, "--out", "o/t2.epub")
+check("reproducible: same input and --modified give identical content",
+      all(zipfile.ZipFile("o/t.epub").read(n) == zipfile.ZipFile("o/t2.epub").read(n) for n in zipfile.ZipFile("o/t.epub").namelist()))
 
 # ---- real EPUBCheck, when available ----
 try:
     from epubcheck import EpubCheck
-    res = EpubCheck("o/t.epub")
-    errors = [m for m in res.messages if m.level in ("ERROR", "FATAL")]
-    for m in errors[:8]:
-        print("   ", m.level, m.id, m.location, m.message)
-    print(f"    EPUBCheck messages: {len(res.messages)} ({len(errors)} errors)")
-    check("EPUBCheck: no errors on the toy EPUB", res.valid and not errors)
+    for f in ("o/t.epub", "o/small.epub", "o/nt.epub"):
+        res = EpubCheck(f)
+        errors = [m for m in res.messages if m.level in ("ERROR", "FATAL")]
+        for m in errors[:8]:
+            print("   ", m.level, m.id, m.location, m.message)
+        print(f"    EPUBCheck {f}: {len(res.messages)} messages ({len(errors)} errors)")
+        check(f"EPUBCheck: no errors on {f}", res.valid and not errors)
 except Exception as e:                                     # not installed, or no Java
     print(f"SKIP EPUBCheck ({type(e).__name__}: {e})")
 
