@@ -109,12 +109,13 @@ def refs_html(refs):
 
 def entry_html(b, entry, total, shown, exempt, capped):
     lang = "he" if entry["lang"] == "hebrew" else "grc"
+    cls = "he" if lang == "he" else "gr"                       # class too: simple readers ignore [lang] selectors
     first = entry["subs"][0]
     multi = len(entry["subs"]) > 1
-    html = [f'<section class="en" id="{b}"><h3>{b} <span lang="{lang}">{escape(first["word"])}</span> '
+    html = [f'<section class="en" id="{b}"><h3>{b} <span lang="{lang}" class="{cls}">{escape(first["word"])}</span> '
             f'<i>{escape(first["translit"])}</i></h3>']
     for s in entry["subs"]:
-        lead = f'<span lang="{lang}">{escape(s["word"])}</span> ' if multi else ""
+        lead = f'<span lang="{lang}" class="{cls}">{escape(s["word"])}</span> ' if multi else ""
         main = f"<b>{escape(s['id'])}</b>" if s["id"] else ""
         eng = f'<span class="e">({escape(s["en"])})</span>' if s["en"] and s["id"] else escape(s["en"])
         html.append(f'<p class="gl">{lead}{main} {eng}</p>')

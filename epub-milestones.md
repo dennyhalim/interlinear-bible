@@ -81,3 +81,11 @@ Synthetic full size (real TSKe verse structure, all references, `--max-refs 300`
 Largest group 9.9 MB / 154k links, against the NT export that already opens fine (17.8 MB / 318k). All 629,385 references are
 still present (as links or plain text). Tests: `test_epub.py` 57/57, `test_epub_xref.py` 29/29, EPUBCheck 0 messages.
 Next: user opens the largest groups (06, 02) in SumatraPDF; then M5.
+
+## Open issue: Greek letters show as empty blocks in SumatraPDF (reported after the per-group export)
+
+Cause (checked on the real TBESG lexicon): 99% of the 11,035 Greek headwords use Greek Extended letters, 9 of them the oxia
+duplicates (U+1F71, U+1F75, U+1F79, ...) that most fonts lack; after NFC normalisation 44% still need a polytonic font (breathing
+marks: Ἰ ἰ ἵ ...). Fix in the exporter: all page text is normalised to NFC; Greek and Hebrew spans carry `lang` plus a class with a
+font stack (Palatino Linotype, Times New Roman, Cambria, ...). Unverified: whether SumatraPDF honours font-family stacks; fallback
+is its own EbookUI font setting. Hebrew (niqqud) not reported broken, not checked.

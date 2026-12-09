@@ -35,6 +35,7 @@ import copy
 import re
 import sqlite3
 import sys
+import unicodedata
 import uuid
 import zipfile
 from collections import Counter
@@ -72,6 +73,10 @@ p.gl { margin: 0 0 .2em; }
 p.rc { margin: .3em 0 0; font-size: .92em; }
 span.e { font-size: .9em; opacity: .85; }
 nav ol { list-style: none; padding-left: 1.2em; }
+.gr { font-family: "Palatino Linotype", "Times New Roman", "Cambria", "Gentium Plus", "Cardo", "Noto Serif", serif; }
+[lang="grc"] { font-family: "Palatino Linotype", "Times New Roman", "Cambria", "Gentium Plus", "Cardo", "Noto Serif", serif; }
+.he { font-family: "Times New Roman", "Ezra SIL", "SBL Hebrew", "Cardo", "Noto Serif Hebrew", "David", serif; }
+[lang="he"] { font-family: "Times New Roman", "Ezra SIL", "SBL Hebrew", "Cardo", "Noto Serif Hebrew", "David", serif; }
 """
 
 TAG = re.compile(r"\{([HG])0*(\d+)[A-Za-z]?\}")
@@ -95,7 +100,9 @@ PAGE = """<?xml version="1.0" encoding="utf-8"?>
 
 
 def page(title, body, lang, css="style.css"):
-    return PAGE.format(title=escape(title), body=body, lang=lang, css=css).encode("utf-8")
+    """XHTML bytes. Text is normalised to NFC: it turns the Greek oxia letters (U+1F71, U+1F75, ...) that the lexicon uses
+    into their standard tonos twins (U+03AC, U+03AE, ...), which far more fonts have."""
+    return unicodedata.normalize("NFC", PAGE.format(title=escape(title), body=body, lang=lang, css=css)).encode("utf-8")
 
 
 def verse_parts(conn, verse_id, lang, stats):

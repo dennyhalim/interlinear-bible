@@ -228,6 +228,17 @@ run(epub.main, *OPTS, "--out", "o/t2.epub")
 check("reproducible: same input and --modified give identical content",
       all(zipfile.ZipFile("o/t.epub").read(n) == zipfile.ZipFile("o/t2.epub").read(n) for n in zipfile.ZipFile("o/t.epub").namelist()))
 
+# ---- Greek and Hebrew fonts ----
+nfc = epub.page("t", "<p>\u1f75\u1f79 \u03b1\u0301 \u1f38</p>", "id").decode()
+check("page(): text is normalised to NFC (oxia letters become tonos letters, combining accents compose); polytonic letters stay",
+      "\u03ae\u03cc" in nfc and "\u03ac" in nfc and "\u1f75" not in nfc and "\u1f79" not in nfc and "\u1f38" in nfc)
+css = z.read("OEBPS/style.css").decode()
+check("css: Greek and Hebrew font stacks with polytonic-capable Windows fonts, one selector per rule (a bad selector must not drop a rule)",
+      re.search(r'^\.gr \{[^}]*"Palatino Linotype"[^}]*"Times New Roman"', css, re.M) and re.search(r'^\[lang="grc"\] \{', css, re.M)
+      and re.search(r'^\.he \{[^}]*"Times New Roman"', css, re.M) and "," not in css.split(".gr {")[0].split("}")[-1])
+check("dictionary: original words carry both lang and class so simple readers can pick the font",
+      '<span lang="grc" class="gr">' in sec("G3056") and '<span lang="he" class="he">' in sec("H5002"))
+
 # ---- groups ----
 check("groups: the 8 groups cover each of the 66 canonical books exactly once, with the stage 3 group names",
       sorted(c for _, codes in names.GROUPS.values() for c in codes) == sorted(bec.CANONICAL_BOOK_ORDER)
