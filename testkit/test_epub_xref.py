@@ -125,7 +125,9 @@ check("x page: references sorted canonically, grouped by book with Indonesian ab
       exp in x1 and x1.count("MAT_003.xhtml#v1") == 2)            # once in verse 1's list, once in verse 3's
 check("x page: English keyword headings are dropped; each entry heading links back to its verse",
       "keyword" not in x1 and "God:" not in x1 and '<h3 id="x1"><a href="../ch/GEN_001.xhtml#v1">Ayat 1</a></h3>' in x1 and 'id="x3"' in x1)
-check("x page: dropped references: outside the export, missing verse, the verse itself", "1:99" not in x1 and "Yoh" not in x1 and "1:1</a>, " not in x1.split("Ayat 1")[1].split("</section>")[0])
+check("x page: a missing verse and the verse itself are dropped; a reference to a book that is not in the export (John) is kept as plain text, no link",
+      "1:99" not in x1 and "1:1</a>, " not in x1.split("Ayat 1")[1].split("</section>")[0]
+      and "; Yoh 1:1</p>" in x1 and "JHN" not in x1)
 check("chapter/book-intro rows (verse 0, chapter 0) are not used", 'id="x0"' not in x1 and "English summary" not in x1)
 check("Revelation row is ignored because Revelation is not in this export", "WH" not in x1 and "Why" not in "".join(z.read(n).decode() for n in files if n.startswith("OEBPS/x/")))
 
@@ -156,20 +158,45 @@ check("nav links the licence page; colophon mentions TSKe and that the EPUB is f
       'href="lisensi.xhtml"' in nav and "dibagikan gratis" in z.read("OEBPS/colophon.xhtml").decode())
 
 check("stats: references found, kept and dropped by reason are printed",
-      "Cross-references (TSKe): 3 verses in 2 chapter files | references kept 6 of 10 "
-      "(1 outside this export, 1 without a verse anchor, 1 to the verse itself, 1 duplicates)" in err)
+      "Cross-references (TSKe): 3 verses in 2 chapter files | references kept 7 of 10 "
+      "(1 outside this export, kept as plain text; 1 without a verse anchor, 1 to the verse itself, 1 duplicates)" in err)
 check("licence reminder is printed; no warning when --tske-url is given", "LICENCE (TSKe)" in err and "--tske-url not given" not in err)
 err2 = run(epub.main, *OPTS, "--out", "o/nourl.epub", "--tske", "tske.sqlite")
 check("without --tske-url a warning is printed and the page omits the link", "--tske-url not given" in err2 and "<a href=" not in zipfile.ZipFile("o/nourl.epub").read("OEBPS/lisensi.xhtml").decode())
+
+# ---- per-verse cap ----
+err4 = run(epub.main, *OPTS, "--out", "o/cap.epub", "--tske", "tske.sqlite", "--max-xrefs", 2)
+xc = zipfile.ZipFile("o/cap.epub").read("OEBPS/x/GEN_001.xhtml").decode()
+check("--max-xrefs 2: the first 2 references in the module's order are kept (then sorted), the page says so, other verses are untouched",
+      'Menampilkan 2 dari 5 rujukan: Kel <a href="../ch/EXO_001.xhtml#v1">1:1</a>; Mat <a href="../ch/MAT_003.xhtml#v1">3:1</a>' in xc
+      and "Kej <a" not in xc.split('id="x3"')[0] and "Menampilkan" not in xc.split('id="x3"')[1]
+      and "3 cut by --max-xrefs in 1 verses" in err4)
+check("--max-xrefs 0 (default) keeps everything and prints no cap text", "Menampilkan" not in x1 and "cut by" not in err)
+
+# ---- per-group EPUBs are self-contained ----
+err5 = run(epub.main, *OPTS, "--out-dir", "o/grp", "--by-group", "--tske", "tske.sqlite", "--tske-url", URL)
+zt = zipfile.ZipFile("o/grp/01_torah.epub")
+xt = zt.read("OEBPS/x/GEN_001.xhtml").decode()
+zg2 = zipfile.ZipFile("o/grp/06_gospels_acts.epub")
+xm = zg2.read("OEBPS/x/MAT_003.xhtml").decode()
+check("--by-group with --tske: links stay inside the group (Torah links Exodus), references to other groups are kept as plain text "
+      "(Matthew in the Torah EPUB, Genesis in the Gospels EPUB) and counted",
+      'href="../ch/EXO_001.xhtml#v1">1:1</a>' in xt and "; Mat 3:1" in xt and "MAT_003" not in xt
+      and "Kej 1:1" in xm and "GEN_001" not in xm and "kept as plain text" in err5)
 
 # ---- subsets and errors ----
 err3 = run(epub.main, *OPTS, "--out", "o/gen.epub", "--tske", "tske.sqlite", "--book", "GEN")
 zg = zipfile.ZipFile("o/gen.epub")
 xg = zg.read("OEBPS/x/GEN_001.xhtml").decode()
-check("--book GEN: references to books outside the export are dropped; a verse left with none gets no link and no entry",
-      "Kel" not in xg and "Mat" not in xg and 'id="x3"' not in xg and "outside this export" in err3
-      and '<sup class="vn" id="v3">3</sup>' in zg.read("OEBPS/ch/GEN_001.xhtml").decode()
-      and not any(n.startswith("OEBPS/x/MAT") for n in zg.namelist()))
+check("--book GEN: references to books outside the export are plain text (no link, no page for them); a verse with only such references still gets its entry",
+      "Kel 1:1" in xg and "EXO_001" not in xg and 'id="x3"' in xg and "Mat 3:1" in xg and "MAT_003" not in xg
+      and "outside this export" in err3 and not any(n.startswith("OEBPS/x/MAT") for n in zg.namelist())
+      and 'id="v3"><a href="../x/GEN_001.xhtml#x3"' in zg.read("OEBPS/ch/GEN_001.xhtml").decode())
+err6 = run(epub.main, *OPTS, "--out", "o/gendrop.epub", "--tske", "tske.sqlite", "--book", "GEN", "--xref-outside", "drop")
+zd = zipfile.ZipFile("o/gendrop.epub"); xd = zd.read("OEBPS/x/GEN_001.xhtml").decode()
+check("--xref-outside drop: references to other books are dropped, a verse left with none gets no link and no entry, and the stats say so",
+      "Kel" not in xd and "Mat" not in xd and "Yoh" not in xd and 'id="x3"' not in xd and "dropped;" in err6
+      and '<sup class="vn" id="v3">3</sup>' in zd.read("OEBPS/ch/GEN_001.xhtml").decode())
 Path("notamodule.sqlite").write_bytes(Path("db.sqlite").read_bytes())
 check("a database that is not a commentary module stops with a clear error and writes nothing",
       "not a MySword commentary module" in run(epub.main, *OPTS, "--out", "o/bad.epub", "--tske", "notamodule.sqlite") and not os.path.exists("o/bad.epub"))
@@ -179,7 +206,7 @@ check("a missing TSKe file stops with a clear error",
 # ---- real EPUBCheck, when available (also verifies every link and #fragment) ----
 try:
     from epubcheck import EpubCheck
-    for f in ("o/x.epub", "o/gen.epub"):
+    for f in ("o/x.epub", "o/gen.epub", "o/grp/01_torah.epub", "o/grp/06_gospels_acts.epub"):
         res = EpubCheck(f)
         errors = [m for m in res.messages if m.level in ("ERROR", "FATAL")]
         for m in errors[:8]:

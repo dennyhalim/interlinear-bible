@@ -4,6 +4,9 @@ Indonesian book names and abbreviations keyed by this project's canonical 3-lett
 Terjemahan Baru (LAI) usage: BOOKS_ID["JHN"] == ("Yohanes", "Yoh"). Used for EPUB headings and cross-reference
 link labels. Names are written in full for headings; abbreviations have no space or dot ("1Kor 13:4").
 Check the list against your preferred edition before publishing; edit here only.
+
+GROUPS are the same thematic groups (same keys and books) as generate_ai_glosses.py --group, with Indonesian labels,
+used by export_epub.py --group / --by-group.
 """
 BOOKS_ID = {
     "GEN": ("Kejadian", "Kej"), "EXO": ("Keluaran", "Kel"), "LEV": ("Imamat", "Im"), "NUM": ("Bilangan", "Bil"),
@@ -36,3 +39,24 @@ def name_id(code, fallback=None):
 def abbr_id(code):
     """Abbreviation for a canonical code, or the code itself when unknown."""
     return BOOKS_ID[code][1] if code in BOOKS_ID else code
+
+
+GROUPS = {
+    "torah": ("Taurat", ["GEN", "EXO", "LEV", "NUM", "DEU"]),
+    "historical": ("Kitab-kitab Sejarah", ["JOS", "JDG", "RUT", "1SA", "2SA", "1KI", "2KI", "1CH", "2CH", "EZR", "NEH", "EST"]),
+    "wisdom": ("Kitab Hikmat dan Puisi", ["JOB", "PSA", "PRO", "ECC", "SNG"]),
+    "major_prophets": ("Nabi-nabi Besar", ["ISA", "JER", "LAM", "EZK", "DAN"]),
+    "minor_prophets": ("Nabi-nabi Kecil", ["HOS", "JOL", "AMO", "OBA", "JON", "MIC", "NAM", "HAB", "ZEP", "HAG", "ZEC", "MAL"]),
+    "gospels_acts": ("Injil dan Kisah Para Rasul", ["MAT", "MRK", "LUK", "JHN", "ACT"]),
+    "pauline_epistles": ("Surat-surat Paulus", ["ROM", "1CO", "2CO", "GAL", "EPH", "PHP", "COL", "1TH", "2TH", "1TI", "2TI", "TIT", "PHM"]),
+    "general_epistles_revelation": ("Surat-surat Am dan Wahyu", ["HEB", "JAS", "1PE", "2PE", "1JN", "2JN", "3JN", "JUD", "REV"]),
+}
+
+
+def parse_groups(spec):
+    """'torah, wisdom' -> ['torah', 'wisdom'] in the given order; exits on an unknown name."""
+    keys = [k.strip().lower() for k in spec.split(",") if k.strip()]
+    bad = [k for k in keys if k not in GROUPS]
+    if bad:
+        raise SystemExit(f"ERROR: unknown group(s): {', '.join(bad)}. Valid: {', '.join(GROUPS)}")
+    return keys

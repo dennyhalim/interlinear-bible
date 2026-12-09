@@ -17,6 +17,12 @@ them are dropped. Dictionary entries list the verses where the number occurs, at
 Usage:
   export_epub.py --db output/interlinear.sqlite --out output/exports/vox_antiqua.epub
   export_epub.py --db ... --out ... --book GEN,PSA      (or --testament NT) to test on a few books first
+  export_epub.py --db ... --out torah.epub --group torah            one EPUB from one or more groups (comma-separated)
+  export_epub.py --db ... --out-dir output/epub --by-group          one EPUB per group (all 8, or those named by --group)
+Groups (same names as generate_ai_glosses.py): torah, historical, wisdom, major_prophets, minor_prophets, gospels_acts,
+pauline_epistles, general_epistles_revelation. Each EPUB is self-contained: its dictionary, back-references and
+cross-references only point inside it (references to books in other groups are dropped and counted), which keeps every file
+light for readers that load the whole book at once.
   export_epub.py --db ... --out ... --max-refs 100 --no-refs-file sources/no-refs.txt
   export_epub.py --db ... --out ... --tske tske.cmt.mybible --tske-url https://example.org/tske.cmt.mybible
 
@@ -25,6 +31,7 @@ reading text itself carries no cross-reference markup). TSKe's licence requires 
 notice to travel with it (written to lisensi.xhtml) and the TSKe text to be offered separately in an open format.
 """
 import argparse
+import copy
 import re
 import sqlite3
 import sys
@@ -39,7 +46,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import bible_export_common as bec
 import epub_dict
 import epub_xref
-from book_names_id import name_id
+from book_names_id import GROUPS, name_id, parse_groups
 
 LANG_DEFAULT = "id"
 PILCROW = "\u00b6"
@@ -218,8 +225,12 @@ CONTAINER = ('<?xml version="1.0" encoding="utf-8"?>\n'
              "</rootfiles></container>").encode("utf-8")
 
 
-def select_books(conn, book_arg, testament):
+def select_books(conn, book_arg, testament, codes=None, allow_empty=False):
+    """Books matching --book / --testament and, when given, the list of codes (a group). Exits when none match,
+    unless allow_empty."""
     books = bec.get_books(conn)
+    if codes is not None:
+        books = [b for b in books if b[1] in codes]
     if book_arg:
         wanted = [b.strip().upper() for b in book_arg.split(",") if b.strip()]
         unknown = [w for w in wanted if w not in {b[1] for b in books}]
@@ -228,7 +239,7 @@ def select_books(conn, book_arg, testament):
         books = [b for b in books if b[1] in wanted]
     if testament:
         books = [b for b in books if b[3] == testament]
-    if not books:
+    if not books and not allow_empty:
         sys.exit("ERROR: no matching books")
     return books
 
@@ -270,7 +281,7 @@ def build(conn, books, a):
     extra_nav, colophon = [], list(COLOPHON)
     if a.tske:                                                # M4: cross-references + the module's licence page
         tconn = epub_xref.open_tske(a.tske)
-        xr, xstats = epub_xref.collect(tconn, {b[1] for b in books}, anchors)
+        xr, xstats = epub_xref.collect(tconn, {b[1] for b in books}, anchors, a.max_xrefs, a.xref_outside)
         lic_title, lic_paragraphs = epub_xref.licence(tconn)
         tconn.close()
         for (code, chapter), href in chapter_hrefs.items():   # canonical order
@@ -328,40 +339,12 @@ def write_epub(path, files, items, a):
             z.writestr(f"OEBPS/{name}", data, compress_type=zipfile.ZIP_DEFLATED)
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--db", required=True, type=Path)
-    ap.add_argument("--out", required=True, type=Path)
-    ap.add_argument("--language", default=LANG_DEFAULT)
-    ap.add_argument("--title", default="Vox Antiqua")
-    ap.add_argument("--subtitle", default="Terjemahan Indonesia dari Textus Receptus dan Teks Masoret")
-    ap.add_argument("--author", default="Vox Antiqua")
-    ap.add_argument("--book", help="Only these books (canonical codes, comma-separated, e.g. GEN,PSA)")
-    ap.add_argument("--testament", choices=["OT", "NT"])
-    ap.add_argument("--max-refs", type=int, default=300,
-                    help="Most verses listed per dictionary entry (default 300; 0 = list them all)")
-    ap.add_argument("--no-refs-file", type=Path, default=Path("sources/no-refs.txt"),
-                    help="Strong's numbers that list no verses, one per line, # comments (default sources/no-refs.txt); "
-                         "conjunctions are always exempt")
-    ap.add_argument("--tske", type=Path, help="MySword TSKe module (tske.cmt.mybible) for cross-references; also adds the licence page")
-    ap.add_argument("--tske-url", help="Where you offer the TSKe text separately in an open format (printed on the licence page; "
-                                       "TSKe's licence requires you to offer it)")
-    ap.add_argument("--dict-kb", type=int, default=200, help="Target size of one dictionary file in KB (default 200)")
-    ap.add_argument("--modified", help="dcterms:modified (UTC, YYYY-MM-DDThh:mm:ssZ); default now. Fix it for reproducible files")
-    a = ap.parse_args()
-
-    conn = bec.connect(a.db)
-    books = select_books(conn, a.book, a.testament)
-    files, items, stats, notes = build(conn, books, a)
-    write_epub(a.out, files, items, a)
-    conn.close()
-    for n in notes:
-        print(n, file=sys.stderr)
-
+def report(stats, files, a, out, full):
+    """Print the statistics of one export; returns (uncompressed MB, zipped KB)."""
     print(f"Books: {stats['books']} | chapters: {stats['chapters']} | verses: {stats['verses']} | words: {stats['words']}", file=sys.stderr)
     print(f"Verse text: {stats['translated']} natural translation, {stats['fallback']} joined-gloss fallback, "
           f"{stats['empty']} empty", file=sys.stderr)
-    if not a.book and not a.testament and stats["chapters"] != EXPECTED_CHAPTERS:
+    if full and stats["chapters"] != EXPECTED_CHAPTERS:
         print(f"  WARNING: {stats['chapters']} chapters, expected {EXPECTED_CHAPTERS}", file=sys.stderr)
     print(f"Strong's links: {stats['links']} words linked from {stats['tags']} tags "
           f"({stats['tags_orphan']} orphan tags dropped, {stats['tags_no_entry']} tags with no dictionary entry)", file=sys.stderr)
@@ -377,8 +360,11 @@ def main():
     if a.tske:
         print(f"Cross-references (TSKe): {stats['xref_verses']} verses in {stats['xref_pages']} chapter files | references kept "
               f"{stats['xref_kept']} of {stats['xref_refs']} ({stats['xref_outside']} outside this export, "
+              f"{'kept as plain text' if a.xref_outside == 'text' else 'dropped'}; "
               f"{stats['xref_no_anchor']} without a verse anchor, {stats['xref_self']} to the verse itself, "
-              f"{stats['xref_duplicate']} duplicates)", file=sys.stderr)
+              f"{stats['xref_duplicate']} duplicates"
+              + (f", {stats['xref_cut']} cut by --max-xrefs in {stats['xref_verses_capped']} verses" if a.max_xrefs else "") + ")",
+              file=sys.stderr)
         print("  LICENCE (TSKe): distribute this EPUB free of charge; the notice is on lisensi.xhtml; you must also offer the "
               "TSKe text separately in an open format", file=sys.stderr)
         if not a.tske_url:
@@ -389,9 +375,89 @@ def main():
     print(line, file=sys.stderr)
     if total_mb > BIG_MB:
         print(f"  NOTE: over {BIG_MB} MB uncompressed; readers that load the whole book at once (e.g. SumatraPDF) can be very slow "
-              "or seem to hang. To check what is too heavy, export without --tske, with a lower --max-refs, or a few books at a time",
-              file=sys.stderr)
-    print(f"Wrote {len(files) + 2} files, {a.out.stat().st_size / 1024:.0f} KB -> {a.out}", file=sys.stderr)
+              "or seem to hang. To check what is too heavy, export without --tske, with a lower --max-refs or --max-xrefs, "
+              "or one group at a time (--by-group)", file=sys.stderr)
+    kb = out.stat().st_size / 1024
+    print(f"Wrote {len(files) + 2} files, {kb:.0f} KB -> {out}", file=sys.stderr)
+    return total_mb, kb
+
+
+def export(conn, books, a, out, full=False):
+    """Build and write one EPUB and print its statistics; returns the summary row for the --by-group table."""
+    files, items, stats, notes = build(conn, books, a)
+    write_epub(out, files, items, a)
+    for n in notes:
+        print(n, file=sys.stderr)
+    mb, kb = report(stats, files, a, out, full)
+    return {"out": out, "books": stats["books"], "chapters": stats["chapters"], "verses": stats["verses"], "mb": mb, "kb": kb}
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--db", required=True, type=Path)
+    ap.add_argument("--out", type=Path, help="EPUB file to write (not with --by-group)")
+    ap.add_argument("--out-dir", type=Path, help="With --by-group: folder for the per-group EPUBs (01_torah.epub, ...)")
+    ap.add_argument("--language", default=LANG_DEFAULT)
+    ap.add_argument("--title", default="Vox Antiqua")
+    ap.add_argument("--subtitle", default="Terjemahan Indonesia dari Textus Receptus dan Teks Masoret")
+    ap.add_argument("--author", default="Vox Antiqua")
+    ap.add_argument("--book", help="Only these books (canonical codes, comma-separated, e.g. GEN,PSA)")
+    ap.add_argument("--testament", choices=["OT", "NT"])
+    ap.add_argument("--group", help="Only the books of these thematic groups (comma-separated): " + ", ".join(GROUPS))
+    ap.add_argument("--by-group", action="store_true",
+                    help="Write one EPUB per group into --out-dir (all groups, or those named by --group)")
+    ap.add_argument("--max-refs", type=int, default=300,
+                    help="Most verses listed per dictionary entry (default 300; 0 = list them all)")
+    ap.add_argument("--no-refs-file", type=Path, default=Path("sources/no-refs.txt"),
+                    help="Strong's numbers that list no verses, one per line, # comments (default sources/no-refs.txt); "
+                         "conjunctions are always exempt")
+    ap.add_argument("--tske", type=Path, help="MySword TSKe module (tske.cmt.mybible) for cross-references; also adds the licence page")
+    ap.add_argument("--tske-url", help="Where you offer the TSKe text separately in an open format (printed on the licence page; "
+                                       "TSKe's licence requires you to offer it)")
+    ap.add_argument("--max-xrefs", type=int, default=0,
+                    help="Most cross-references listed per verse, first N in TSKe's own order (default 0 = all)")
+    ap.add_argument("--xref-outside", choices=["text", "drop"], default="text",
+                    help="Cross-references to books that are not in this EPUB (per-group or per-testament exports): keep them as "
+                         "plain unlinked text (default) or drop them")
+    ap.add_argument("--dict-kb", type=int, default=200, help="Target size of one dictionary file in KB (default 200)")
+    ap.add_argument("--modified", help="dcterms:modified (UTC, YYYY-MM-DDThh:mm:ssZ); default now. Fix it for reproducible files")
+    a = ap.parse_args()
+    if a.by_group and not a.out_dir:
+        ap.error("--by-group needs --out-dir")
+    if not a.by_group and not a.out:
+        ap.error("--out is required (or use --by-group with --out-dir)")
+    if a.by_group and a.out:
+        ap.error("--out is for a single EPUB; use --out-dir with --by-group")
+
+    conn = bec.connect(a.db)
+    selected = parse_groups(a.group) if a.group else None
+    if a.by_group:
+        a.out_dir.mkdir(parents=True, exist_ok=True)
+        rows = []
+        for n, key in enumerate(GROUPS, 1):
+            if selected is not None and key not in selected:
+                continue
+            label, codes = GROUPS[key]
+            books = select_books(conn, a.book, a.testament, codes, allow_empty=True)
+            if not books:
+                print(f"\n[{n:02d} {key}] no books in this database for the group; skipped", file=sys.stderr)
+                continue
+            print(f"\n== {n:02d} {key}: {label} ==", file=sys.stderr)
+            ga = copy.copy(a)
+            ga.title = f"{a.title}: {label}"
+            rows.append(export(conn, books, ga, a.out_dir / f"{n:02d}_{key}.epub"))
+        print("\nGroup            chapters  verses  uncompressed MB  zipped KB  file", file=sys.stderr)
+        for r in rows:
+            print(f"{r['out'].stem:<28} {r['chapters']:>5} {r['verses']:>7} {r['mb']:>10.1f} {r['kb']:>13.0f}  {r['out'].name}", file=sys.stderr)
+        print(f"TOTAL: {len(rows)} EPUBs, {sum(r['chapters'] for r in rows)} chapters, {sum(r['verses'] for r in rows)} verses, "
+              f"{sum(r['kb'] for r in rows) / 1024:.1f} MB zipped -> {a.out_dir}", file=sys.stderr)
+    else:
+        codes = [c for k in selected for c in GROUPS[k][1]] if selected else None
+        books = select_books(conn, a.book, a.testament, codes)
+        if selected:
+            a.title = f"{a.title}: " + ", ".join(GROUPS[k][0] for k in selected)
+        export(conn, books, a, a.out, full=not (a.book or a.testament or selected))
+    conn.close()
 
 
 if __name__ == "__main__":

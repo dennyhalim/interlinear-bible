@@ -228,10 +228,52 @@ run(epub.main, *OPTS, "--out", "o/t2.epub")
 check("reproducible: same input and --modified give identical content",
       all(zipfile.ZipFile("o/t.epub").read(n) == zipfile.ZipFile("o/t2.epub").read(n) for n in zipfile.ZipFile("o/t.epub").namelist()))
 
+# ---- groups ----
+check("groups: the 8 groups cover each of the 66 canonical books exactly once, with the stage 3 group names",
+      sorted(c for _, codes in names.GROUPS.values() for c in codes) == sorted(bec.CANONICAL_BOOK_ORDER)
+      and list(names.GROUPS) == ["torah", "historical", "wisdom", "major_prophets", "minor_prophets", "gospels_acts",
+                                 "pauline_epistles", "general_epistles_revelation"])
+try:
+    names.parse_groups("torah,nope")
+    check("parse_groups: an unknown group exits with the valid names", False)
+except SystemExit as e:
+    check("parse_groups: an unknown group exits with the valid names", "unknown group(s): nope" in str(e) and "torah" in str(e))
+check("parse_groups: order kept, case and spaces ignored", names.parse_groups(" Wisdom , torah") == ["wisdom", "torah"])
+opf_of = lambda f: zipfile.ZipFile(f).read("OEBPS/content.opf").decode()
+err = run(epub.main, *OPTS, "--out", "o/torah.epub", "--group", "torah")
+zt = zipfile.ZipFile("o/torah.epub")
+check("--group torah: only Genesis and Exodus; title carries the Indonesian group name; no Greek dictionary",
+      "Books: 2 | chapters: 4" in err and "<dc:title>Vox Antiqua: Taurat</dc:title>" in opf_of("o/torah.epub")
+      and "Yunani" not in zt.read("OEBPS/nav.xhtml").decode() and "Matius" not in zt.read("OEBPS/nav.xhtml").decode()
+      and not any(n.startswith("OEBPS/dict/G") for n in zt.namelist()) and "expected 1189" not in err)
+err = run(epub.main, *OPTS, "--out", "o/two.epub", "--group", "torah,gospels_acts")
+check("--group torah,gospels_acts: one EPUB with both groups' books and both labels in the title",
+      "Books: 3 | chapters: 5" in err and "Vox Antiqua: Taurat, Injil dan Kisah Para Rasul" in opf_of("o/two.epub"))
+err = run(epub.main, *OPTS, "--out-dir", "o/groups", "--by-group")
+gfiles = sorted(os.listdir("o/groups"))
+check("--by-group: one EPUB per group that has books (01_torah, 06_gospels_acts), the others are skipped with a message",
+      gfiles == ["01_torah.epub", "06_gospels_acts.epub"] and "[02 historical] no books in this database for the group; skipped" in err
+      and "== 01 torah: Taurat ==" in err)
+ids = [re.search(r"urn:uuid:([0-9a-f-]+)", opf_of(f"o/groups/{f}")).group(1) for f in gfiles]
+check("--by-group: every EPUB has its own title and identifier and its own statistics block",
+      len(set(ids)) == 2 and "Vox Antiqua: Injil dan Kisah Para Rasul" in opf_of("o/groups/06_gospels_acts.epub")
+      and err.count("Package:") == 2 and err.count("Dictionary:") == 2)
+check("--by-group: summary table and totals", "TOTAL: 2 EPUBs, 5 chapters, 10 verses" in err and "01_torah" in err.split("Group ")[-1]
+      and "06_gospels_acts" in err.split("Group ")[-1])
+err = run(epub.main, *OPTS, "--out-dir", "o/g2", "--by-group", "--group", "gospels_acts,wisdom")
+check("--by-group --group: only the named groups (and only those with books)", os.listdir("o/g2") == ["06_gospels_acts.epub"])
+check("--by-group without --out-dir is an error", "--by-group needs --out-dir" in run(epub.main, *OPTS, "--by-group"))
+check("--by-group with --out is an error", "use --out-dir with --by-group" in run(epub.main, *OPTS, "--by-group", "--out-dir", "o/q", "--out", "o/q.epub"))
+check("no --out and no --by-group is an error", "--out is required" in run(epub.main, *OPTS))
+check("an unknown group stops with a clear error and writes nothing",
+      "unknown group(s): zzz" in run(epub.main, *OPTS, "--out", "o/z.epub", "--group", "zzz") and not os.path.exists("o/z.epub"))
+check("a group that does not match --testament gives the no-books error",
+      "no matching books" in run(epub.main, *OPTS, "--out", "o/z2.epub", "--group", "torah", "--testament", "NT"))
+
 # ---- real EPUBCheck, when available ----
 try:
     from epubcheck import EpubCheck
-    for f in ("o/t.epub", "o/small.epub", "o/nt.epub"):
+    for f in ("o/t.epub", "o/small.epub", "o/nt.epub", "o/torah.epub", "o/groups/01_torah.epub", "o/groups/06_gospels_acts.epub"):
         res = EpubCheck(f)
         errors = [m for m in res.messages if m.level in ("ERROR", "FATAL")]
         for m in errors[:8]:

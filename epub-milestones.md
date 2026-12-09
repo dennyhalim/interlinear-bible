@@ -34,18 +34,50 @@ dictionary, TSKe cross-references read from MySword's separate module (no new ta
 4. ~~Indonesian book names~~: `scripts/book_names_id.py` (TB style); skim it against your edition.
 5. ~~Back-reference cap~~: `--max-refs`, default 300. Exemption rule: see `epub_dict.py` (my reading of "same exception": no verse list, count only).
 
-## Open issue: full OT export hangs in SumatraPDF (reported after M4)
+## Open issue: full OT export is very slow to open in SumatraPDF (reported after M4)
 
-NT and Minor Prophets open fine; the OT export (7 MB zipped, part of the verses still glosses) hangs SumatraPDF.
-Cause not confirmed (not reproducible here, no SumatraPDF). Working hypothesis: package weight, because readers that load the
-whole book at once slow down with size and link count. Synthetic comparison (this sandbox, not real data):
+User tests (real data, zipped sizes): NT with `--max-refs 0` 3 MB opens fine; OT without `--tske` 3 MB fine; Torah with `--tske`
+and `--max-refs 0` 1.2 MB fine; OT with `--tske --max-refs 1` 5.4 MB opens only after a few minutes of not responding.
+So it is not a broken file: the cross-reference pages make the OT too heavy for a reader that loads the whole book at once
+(the dictionary back-references are not the cause). Added `--max-xrefs N` (first N references per verse in TSKe's own order,
+0 = all) and a `Package:` line in the exporter output.
 
-| Export | Files | Uncompressed | Links |
+Synthetic comparison (this sandbox, not real data; TSKe's real verse structure):
+
+| Export | Uncompressed | Links | Opens in SumatraPDF |
 |---|---|---|---|
-| NT with --tske (opens fine for you) | 543 | 17.9 MB | 318k |
-| OT with --tske | 1,897 | 35.0 MB (cross-references 18.5) | 605k |
-| OT without --tske | 967 | 14.9 MB | 221k |
+| NT with `--tske` | 17.8 MB | 318k | fine (user) |
+| OT without `--tske` | 14.9 MB | 221k | fine (user) |
+| OT `--tske --max-refs 1` | 30.1 MB | 497k | minutes (user) |
+| OT `--tske`, all refs | 35.0 MB | 605k | worse expected |
+| OT `--max-xrefs 5 --max-refs 100` | ~24.5 MB | ~365k | to test |
+| OT `--max-xrefs 3 --max-refs 100` | 22.7 MB | 323k | to test |
+| OT `--max-xrefs 2 --max-refs 100` | 21.7 MB | 302k | to test |
 
-`export_epub.py` now prints a `Package:` line (and a note above 30 MB). Bisect: OT without `--tske`; then Torah only with
-`--tske`; then the same file in Calibre. Decide the fix from the result (per-verse cross-reference cap, split by testament or
-group, or shorter file names).
+Next: user tests `--max-xrefs 3` and `5` on the real OT and reports the open time. Possible further savings: slimmer per-verse
+markup on the cross-reference pages (about 130 bytes of boilerplate per verse), shorter file names, or one EPUB per group of books.
+
+## Per-group EPUBs (decided after the SumatraPDF test)
+
+`export_epub.py --group NAMES` (one EPUB from one or more groups) and `--by-group --out-dir DIR` (one EPUB per group, files
+`01_torah.epub` ... `08_general_epistles_revelation.epub`). Group names are those of `generate_ai_glosses.py --group`
+(defined once in `book_names_id.py`, with Indonesian labels). Each EPUB is self-contained: dictionary, back-references and
+cross-references only link inside it. Cross-references into books of another group would be lost (58% of all TSKe references
+cross groups), so they are kept as plain, unlinked text by default (`--xref-outside text`; `drop` removes them).
+
+Synthetic full size (real TSKe verse structure, all references, `--max-refs 300`, no `--max-xrefs`):
+
+| Group | Chapters | Uncompressed | Zipped | Links |
+|---|---|---|---|---|
+| 01 torah | 187 | 7.9 MB | 1,252 KB | 106k |
+| 02 historical | 249 | 9.2 MB | 1,499 KB | 127k |
+| 03 wisdom | 243 | 7.6 MB | 1,347 KB | 102k |
+| 04 major_prophets | 183 | 7.5 MB | 1,266 KB | 103k |
+| 05 minor_prophets | 67 | 2.1 MB | 368 KB | 21k |
+| 06 gospels_acts | 117 | 9.9 MB | 1,272 KB | 154k |
+| 07 pauline_epistles | 87 | 5.2 MB | 723 KB | 75k |
+| 08 general_epistles_revelation | 56 | 2.9 MB | 430 KB | 37k |
+
+Largest group 9.9 MB / 154k links, against the NT export that already opens fine (17.8 MB / 318k). All 629,385 references are
+still present (as links or plain text). Tests: `test_epub.py` 57/57, `test_epub_xref.py` 29/29, EPUBCheck 0 messages.
+Next: user opens the largest groups (06, 02) in SumatraPDF; then M5.

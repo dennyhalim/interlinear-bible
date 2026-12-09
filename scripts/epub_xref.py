@@ -9,8 +9,11 @@ English keyword headings (<strong>God:</strong>) are dropped and only the links 
 <a class='bible' href='#b43.3.16'> or a range href='#b47.5.19-47.5.21'.
 
 Each chapter gets x/BOOK_NNN.xhtml: one entry per verse that has references, sorted in canonical order and grouped by
-book, with a link back to the verse. A reference is kept only when its target verse exists in this export (a book left
-out by --book/--testament, or a verse with no anchor, is counted and dropped). The module's copyright notice is
+book, with a link back to the verse. max_refs (0 = all) keeps only the first N references of each verse in the module's
+own order, to keep the EPUB light for readers that load the whole book at once. A reference into a book that is not in
+this EPUB (a per-group or per-testament export) is kept as plain, unlinked text by default (outside="text") or dropped
+(outside="drop"); a reference to a verse of an included book that has no anchor is counted and dropped. The module's
+copyright notice is
 reproduced verbatim on a licence page, as its terms require (free distribution, notice with every distribution, the
 text also offered separately in an open format).
 """
@@ -23,6 +26,7 @@ from xml.sax.saxutils import escape
 
 import bible_export_common as bec
 from book_names_id import abbr_id
+from epub_dict import num
 
 REF = re.compile(r"<a class='bible' href='#b(\d+)\.(\d+)\.(\d+)(?:-(\d+)\.(\d+)\.(\d+))?'>")
 NOTICE_END = "The Treasury of Scripture Knowledge, Enhanced and Expanded"   # the module's marketing text starts here
@@ -56,9 +60,11 @@ def licence(conn):
     return (title or "TSKe").strip(), [p for p in paragraphs if p]
 
 
-def collect(conn, codes, anchors):
-    """-> ({(code, chapter): {verse: [(code2, c2, v2, end)]}}, Counter). end is None or (code3, c3, v3).
-    Only references whose target verse is in `anchors` (and whose book is in `codes`) are kept."""
+def collect(conn, codes, anchors, max_refs=0, outside="text"):
+    """-> ({(code, chapter): {verse: ([(code2, c2, v2, end, linked)], total)}}, Counter). end is None or (code3, c3, v3);
+    total is the number of references the verse had before the max_refs cap. A reference into a book of `codes` is linked
+    when its target verse is in `anchors` (else dropped); a reference to a book outside `codes` is kept unlinked
+    (outside="text") or dropped (outside="drop")."""
     out, stats, seen = defaultdict(dict), Counter(), {}
     for book, chapter, frm, to, data in conn.execute(
             "SELECT book, chapter, fromverse, toverse, data FROM commentary WHERE chapter > 0 AND fromverse > 0 ORDER BY book, chapter, fromverse"):
@@ -71,21 +77,32 @@ def collect(conn, codes, anchors):
             stats["refs"] += 1
             t = (CODE_OF.get(int(b1)), int(c1), int(v1))
             end = (CODE_OF.get(int(b2)), int(c2), int(v2)) if b2 else None
-            if t[0] not in codes:
-                stats["outside"] += 1
-            elif t not in anchors:
+            if t[0] is None or (end and end[0] is None):
+                stats["bad_book"] += 1
+                continue
+            inside = t[0] in codes
+            if inside and t not in anchors:
                 stats["no_anchor"] += 1
             elif t == (code, chapter, frm):
                 stats["self"] += 1
             elif (t, end) in seen.setdefault((code, chapter, frm), set()):
                 stats["duplicate"] += 1
             else:
+                if not inside:
+                    stats["outside"] += 1
+                    if outside == "drop":
+                        continue
                 seen[(code, chapter, frm)].add((t, end))
-                refs.append((int(b1), int(c1), int(v1), t, end))
+                refs.append((int(b1), int(c1), int(v1), t, end, inside))
         if refs:
+            total = len(refs)
+            if max_refs and total > max_refs:                     # first N in the module's own order
+                refs = refs[:max_refs]
+                stats["cut"] += total - max_refs
+                stats["verses_capped"] += 1
             refs.sort(key=lambda r: r[:3])
             for v in range(frm, max(to, frm) + 1):
-                out[(code, chapter)][v] = [(r[3][0], r[3][1], r[3][2], r[4]) for r in refs]
+                out[(code, chapter)][v] = ([(r[3][0], r[3][1], r[3][2], r[4], r[5]) for r in refs], total)
             stats["verses"] += 1
             stats["kept"] += len(refs)
     return out, stats
@@ -101,10 +118,12 @@ def label(c, v, end, code):
 
 
 def refs_html(refs):
-    """Sorted refs -> 'Kej <a>1:1</a>, <a>2:4</a>; Kel <a>3:1</a>' (links from an x/ page)."""
+    """Sorted refs -> 'Kej <a>1:1</a>, <a>2:4</a>; Kel <a>3:1</a>' (links from an x/ page). A reference into a book that
+    is not in this EPUB is plain text, without a link."""
     out, current = [], None
-    for code, c, v, end in refs:
-        link = f'<a href="../ch/{code}_{c:03d}.xhtml#v{v}">{label(c, v, end, code)}</a>'
+    for code, c, v, end, linked in refs:
+        link = (f'<a href="../ch/{code}_{c:03d}.xhtml#v{v}">{label(c, v, end, code)}</a>' if linked
+                else escape(label(c, v, end, code)))
         if code != current:
             out.append(("; " if current else "") + f"{escape(abbr_id(code))} {link}")
             current = code
@@ -117,8 +136,10 @@ def page_body(code, book_name, chapter, verses):
     """Body of x/BOOK_NNN.xhtml; each verse heading links back to the verse in the chapter file."""
     parts = [f"<h2>Rujukan silang: {escape(book_name)} {chapter}</h2>"]
     for v in sorted(verses):
+        refs, total = verses[v]
+        head = f"Menampilkan {num(len(refs))} dari {num(total)} rujukan: " if total > len(refs) else ""
         parts.append(f'<section class="xr"><h3 id="x{v}"><a href="../ch/{code}_{chapter:03d}.xhtml#v{v}">'
-                     f'Ayat {v}</a></h3><p class="rc">{refs_html(verses[v])}</p></section>')
+                     f'Ayat {v}</a></h3><p class="rc">{head}{refs_html(refs)}</p></section>')
     return "".join(parts)
 
 
