@@ -134,12 +134,12 @@ def refs_html(refs):
 
 def page_body(code, book_name, chapter, verses):
     """Body of x/BOOK_NNN.xhtml; each verse heading links back to the verse in the chapter file."""
-    parts = [f"<h2>Rujukan silang: {escape(book_name)} {chapter}</h2>"]
+    parts = [f'<h1 class="pg">Rujukan silang: {escape(book_name)} {chapter}</h1>']
     for v in sorted(verses):
         refs, total = verses[v]
         head = f"Menampilkan {num(len(refs))} dari {num(total)} rujukan: " if total > len(refs) else ""
-        parts.append(f'<section class="xr"><h3 id="x{v}"><a href="../ch/{code}_{chapter:03d}.xhtml#v{v}">'
-                     f'Ayat {v}</a></h3><p class="rc">{head}{refs_html(refs)}</p></section>')
+        parts.append(f'<section class="xr"><h2 id="x{v}"><a href="../ch/{code}_{chapter:03d}.xhtml#v{v}">'
+                     f'Ayat {v}</a></h2><p class="rc">{head}{refs_html(refs)}</p></section>')
     return "".join(parts)
 
 

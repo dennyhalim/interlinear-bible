@@ -124,7 +124,7 @@ exp = ('Kej <a href="../ch/GEN_001.xhtml#v2">1:2\u20134</a>, <a href="../ch/GEN_
 check("x page: references sorted canonically, grouped by book with Indonesian abbreviations, ranges labelled, duplicates removed",
       exp in x1 and x1.count("MAT_003.xhtml#v1") == 2)            # once in verse 1's list, once in verse 3's
 check("x page: English keyword headings are dropped; each entry heading links back to its verse",
-      "keyword" not in x1 and "God:" not in x1 and '<h3 id="x1"><a href="../ch/GEN_001.xhtml#v1">Ayat 1</a></h3>' in x1 and 'id="x3"' in x1)
+      "keyword" not in x1 and "God:" not in x1 and '<h2 id="x1"><a href="../ch/GEN_001.xhtml#v1">Ayat 1</a></h2>' in x1 and 'id="x3"' in x1)
 check("x page: a missing verse and the verse itself are dropped; a reference to a book that is not in the export (John) is kept as plain text, no link",
       "1:99" not in x1 and "1:1</a>, " not in x1.split("Ayat 1")[1].split("</section>")[0]
       and "; Yoh 1:1</p>" in x1 and "JHN" not in x1)
@@ -163,6 +163,19 @@ check("stats: references found, kept and dropped by reason are printed",
 check("licence reminder is printed; no warning when --tske-url is given", "LICENCE (TSKe)" in err and "--tske-url not given" not in err)
 err2 = run(epub.main, *OPTS, "--out", "o/nourl.epub", "--tske", "tske.sqlite")
 check("without --tske-url a warning is printed and the page omits the link", "--tske-url not given" in err2 and "<a href=" not in zipfile.ZipFile("o/nourl.epub").read("OEBPS/lisensi.xhtml").decode())
+
+def lint_pages(zf):
+    bad = []
+    for n in zf.namelist():
+        if n.endswith(".xhtml"):
+            body = zf.read(n).decode().split("<body>")[1]
+            lv = [int(x) for x in re.findall(r"<h([1-6])[ >]", body)]
+            if lv.count(1) != 1 or lv[0] != 1 or any(b - a > 1 for a, b in zip(lv, lv[1:])):
+                bad.append((n, lv[:5]))
+    return bad
+
+
+check("a11y: every page of an EPUB with cross-references and a licence page has one h1 first and no skipped heading level", lint_pages(z) == [])
 
 # ---- per-verse cap ----
 err4 = run(epub.main, *OPTS, "--out", "o/cap.epub", "--tske", "tske.sqlite", "--max-xrefs", 2)

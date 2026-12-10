@@ -24,6 +24,10 @@ pauline_epistles, general_epistles_revelation. Each EPUB is self-contained: its 
 cross-references only point inside it (references to books in other groups are dropped and counted), which keeps every file
 light for readers that load the whole book at once.
   export_epub.py --db ... --out ... --max-refs 100 --no-refs-file sources/no-refs.txt
+  export_epub.py --db ... --out ... --preface sources/preface.md   (default: sources/preface.md when it exists)
+
+The preface is a Markdown file (subset, see epub_md.py) put after the title page of every EPUB written, including each
+EPUB of --by-group. Its first heading is the page title in the contents list.
   export_epub.py --db ... --out ... --tske tske.cmt.mybible --tske-url https://example.org/tske.cmt.mybible
 
 With --tske the verse number of every verse that has cross-references links to its entry in x/BOOK_NNN.xhtml (the
@@ -46,6 +50,7 @@ from xml.sax.saxutils import escape, quoteattr
 sys.path.insert(0, str(Path(__file__).parent))
 import bible_export_common as bec
 import epub_dict
+import epub_md
 import epub_xref
 from book_names_id import GROUPS, name_id, parse_groups
 
@@ -68,10 +73,11 @@ section.xr { margin: 0 0 1em; }
 a.s { color: inherit; text-decoration: none; border-bottom: 1px dotted currentColor; }
 a.s:focus, a.s:hover { outline: 2px solid currentColor; outline-offset: 1px; }
 section.en { margin: 0 0 1.4em; }
-h3 { margin: 1.2em 0 .3em; font-size: 1.05em; }
+h1.pg, h1.ch { margin: 1.2em 0 .8em; font-size: 1.3em; }
+section.en h2, section.xr h2 { margin: 1.2em 0 .3em; font-size: 1.05em; text-align: left; }
 p.gl { margin: 0 0 .2em; }
 p.rc { margin: .3em 0 0; font-size: .92em; }
-span.e { font-size: .9em; opacity: .85; }
+span.e { font-size: .9em; }
 nav ol { list-style: none; padding-left: 1.2em; }
 .gr { font-family: "Palatino Linotype", "Times New Roman", "Cambria", "Gentium Plus", "Cardo", "Noto Serif", serif; }
 [lang="grc"] { font-family: "Palatino Linotype", "Times New Roman", "Cambria", "Gentium Plus", "Cardo", "Noto Serif", serif; }
@@ -161,8 +167,10 @@ def paragraph_html(items):
 def render_chapter(conn, code, book_name, chapter, verses, first, lang, entry_file, stats, anchors):
     """XHTML body for one chapter; verses = [(verse_id, verse_no)]. anchors collects (code, chapter, verse) of every
     verse anchor written, so back-references can be checked against it."""
-    html = [f'<h1 class="bk">{escape(book_name)}</h1>'] if first else []
-    html.append(f"<h2>{escape(book_name)} {chapter}</h2>")
+    if first:                                                 # every document has exactly one h1 and no skipped levels
+        html = [f'<h1 class="bk">{escape(book_name)}</h1>', f"<h2>{escape(book_name)} {chapter}</h2>"]
+    else:
+        html = [f'<h1 class="ch">{escape(book_name)} {chapter}</h1>']
     current = []
 
     def flush():
@@ -191,9 +199,10 @@ def render_chapter(conn, code, book_name, chapter, verses, first, lang, entry_fi
     return f'<section epub:type="chapter">{"".join(html)}</section>'
 
 
-def nav_html(entries, dict_sections, lang, extra=()):
+def nav_html(entries, dict_sections, lang, extra=(), front=()):
     """entries: [(testament_label, [(book_name, [(chapter, href)])])]; dict_sections: [(label, [(text, href)])]."""
-    out = ['<nav epub:type="toc" id="toc"><h1>Daftar Isi</h1><ol><li><a href="title.xhtml">Judul</a></li>']
+    out = ['<nav epub:type="toc" id="toc"><h1>Daftar Isi</h1><ol><li><a href="title.xhtml">Judul</a></li>'
+           + "".join(f'<li><a href="{href}">{escape(text)}</a></li>' for text, href in front)]
     for label, books in entries:
         out.append(f"<li><span>{escape(label)}</span><ol>")
         for name, chapters in books:
@@ -222,9 +231,16 @@ def opf_xml(title, author, lang, items, modified):
             '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
             f'<dc:identifier id="uid">urn:uuid:{ident}</dc:identifier><dc:title>{escape(title)}</dc:title>'
             f'<dc:language>{lang}</dc:language><dc:creator>{escape(author)}</dc:creator>'
-            f'<meta property="dcterms:modified">{modified}</meta></metadata>'
+            f'<meta property="dcterms:modified">{modified}</meta>' + ACCESS_META + "</metadata>"
             f"<manifest>{manifest}</manifest><spine>{spine}</spine></package>").encode("utf-8")
 
+
+ACCESS_META = (
+    '<meta property="schema:accessMode">textual</meta><meta property="schema:accessModeSufficient">textual</meta>'
+    '<meta property="schema:accessibilityFeature">tableOfContents</meta><meta property="schema:accessibilityFeature">readingOrder</meta>'
+    '<meta property="schema:accessibilityFeature">structuralNavigation</meta><meta property="schema:accessibilityHazard">none</meta>'
+    '<meta property="schema:accessibilitySummary">Teks Alkitab berupa teks biasa dengan daftar isi, urutan baca yang jelas dan judul '
+    'bertingkat. Kata Strong dan rujukan silang adalah tautan teks. Kepatuhan WCAG belum diverifikasi secara formal.</meta>')
 
 CONTAINER = ('<?xml version="1.0" encoding="utf-8"?>\n'
              '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles>'
@@ -262,6 +278,14 @@ def build(conn, books, a):
     files = {"style.css": CSS.encode("utf-8")}
     files["title.xhtml"] = page(a.title, f'<h1>{escape(a.title)}</h1><p class="c">{escape(a.subtitle)}</p>', a.language)
     nav_entries = {"OT": ("Perjanjian Lama", []), "NT": ("Perjanjian Baru", [])}
+    front = []
+    if a.preface:                                             # Markdown preface after the title page
+        body, ptitle = epub_md.md_to_html(a.preface.read_text(encoding="utf-8"))
+        ptitle = ptitle or "Kata Pengantar"
+        files["preface.xhtml"] = page(ptitle, f'<section epub:type="preface">{body}</section>', a.language)
+        items.append(("preface", "preface.xhtml", "application/xhtml+xml", None, True))
+        front.append((ptitle, "preface.xhtml"))
+        stats["preface_words"] = len(re.sub(r"<[^>]+>", " ", body).split())
 
     for book_id, code, name, testament, _ in books:
         book_name = book_names[code] = name_id(code, name)
@@ -307,7 +331,7 @@ def build(conn, books, a):
         colophon.append(f"Rujukan silang: {lic_title} oleh Timothy S. Morton. EPUB ini dibagikan gratis; lihat halaman Lisensi TSKe.")
         stats.update({f"xref_{k}": v for k, v in xstats.items()})
     entries = [e for e in nav_entries.values() if e[1]]
-    files["nav.xhtml"] = nav_html(entries, [s for s in sections.values() if s[1]], a.language, extra_nav)
+    files["nav.xhtml"] = nav_html(entries, [s for s in sections.values() if s[1]], a.language, extra_nav, front)
     files["colophon.xhtml"] = page("Sumber dan Lisensi", "<h1>Sumber dan Lisensi</h1>" + "".join(
         f"<p>{escape(t)}</p>" for t in colophon), a.language)
     items.append(("colophon", "colophon.xhtml", "application/xhtml+xml", None, True))
@@ -353,6 +377,8 @@ def report(stats, files, a, out, full):
           f"{stats['empty']} empty", file=sys.stderr)
     if full and stats["chapters"] != EXPECTED_CHAPTERS:
         print(f"  WARNING: {stats['chapters']} chapters, expected {EXPECTED_CHAPTERS}", file=sys.stderr)
+    if a.preface:
+        print(f"Preface: {a.preface} ({stats['preface_words']} words)", file=sys.stderr)
     print(f"Strong's links: {stats['links']} words linked from {stats['tags']} tags "
           f"({stats['tags_orphan']} orphan tags dropped, {stats['tags_no_entry']} tags with no dictionary entry)", file=sys.stderr)
     print(f"Dictionary: {stats['dict_entries']} entries in {stats['dict_pages']} files | verse links listed: "
@@ -413,6 +439,9 @@ def main():
     ap.add_argument("--group", help="Only the books of these thematic groups (comma-separated): " + ", ".join(GROUPS))
     ap.add_argument("--by-group", action="store_true",
                     help="Write one EPUB per group into --out-dir (all groups, or those named by --group)")
+    ap.add_argument("--preface", type=Path, default=Path("sources/preface.md"),
+                    help="Markdown preface placed after the title page (default sources/preface.md; skipped when that default "
+                         "file does not exist; an explicitly given file must exist)")
     ap.add_argument("--max-refs", type=int, default=300,
                     help="Most verses listed per dictionary entry (default 300; 0 = list them all)")
     ap.add_argument("--no-refs-file", type=Path, default=Path("sources/no-refs.txt"),
@@ -436,6 +465,11 @@ def main():
     if a.by_group and a.out:
         ap.error("--out is for a single EPUB; use --out-dir with --by-group")
 
+    explicit = any(x == "--preface" or x.startswith("--preface=") for x in sys.argv)
+    if a.preface and not a.preface.is_file():
+        if explicit:
+            ap.error(f"--preface file not found: {a.preface}")
+        a.preface = None
     conn = bec.connect(a.db)
     selected = parse_groups(a.group) if a.group else None
     if a.by_group:

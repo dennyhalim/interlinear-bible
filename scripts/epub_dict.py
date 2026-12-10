@@ -112,8 +112,8 @@ def entry_html(b, entry, total, shown, exempt, capped):
     cls = "he" if lang == "he" else "gr"                       # class too: simple readers ignore [lang] selectors
     first = entry["subs"][0]
     multi = len(entry["subs"]) > 1
-    html = [f'<section class="en" id="{b}"><h3>{b} <span lang="{lang}" class="{cls}">{escape(first["word"])}</span> '
-            f'<i>{escape(first["translit"])}</i></h3>']
+    html = [f'<section class="en" id="{b}"><h2>{b} <span lang="{lang}" class="{cls}">{escape(first["word"])}</span> '
+            f'<i>{escape(first["translit"])}</i></h2>']
     for s in entry["subs"]:
         lead = f'<span lang="{lang}" class="{cls}">{escape(s["word"])}</span> ' if multi else ""
         main = f"<b>{escape(s['id'])}</b>" if s["id"] else ""
@@ -165,5 +165,5 @@ def build_dictionary(conn, codes, language, max_refs, no_refs_path, budget):
         href = f"dict/{first[0]}{int(first[1:]):04d}.xhtml"
         entry_file.update({b: href for b, _ in g})
         label = f"{first}\u2013{last}"
-        pages.append((href, f"Kamus Strong {label}", label, f"<h2>Kamus Strong {label}</h2>" + "".join(h for _, h in g)))
+        pages.append((href, f"Kamus Strong {label}", label, f'<h1 class="pg">Kamus Strong {label}</h1>' + "".join(h for _, h in g)))
     return {"pages": pages, "entry_file": entry_file, "targets": targets, "stats": stats, "notes": notes}

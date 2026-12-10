@@ -142,7 +142,7 @@ check("nav: every link resolves; Indonesian book names; Hebrew and Greek diction
 ch1 = z.read("OEBPS/ch/GEN_001.xhtml").decode()
 check("chapter: Indonesian heading, book title on chapter 1 only, verse anchors",
       '<h1 class="bk">Kejadian</h1>' in ch1 and "<h2>Kejadian 1</h2>" in ch1 and 'id="v1"' in ch1 and 'id="v4"' in ch1
-      and "<h1" not in z.read("OEBPS/ch/GEN_002.xhtml").decode().split("<body>")[1])
+      and '<h1 class="ch">Kejadian 2</h1>' in z.read("OEBPS/ch/GEN_002.xhtml").decode() and "<h2" not in z.read("OEBPS/ch/GEN_002.xhtml").decode())
 check("chapter: Strong's tags are invisible; the word before a tag is the link; reading text is unchanged",
       "{" not in ch1 and re.search(r'<a class="s" href="\.\./dict/H\d{4}\.xhtml#H5002">mula</a>', ch1)
       and "Pada mula Allah menciptakan" in text_of(ch1) and "&amp; kosong" in ch1 and "\u00b6" not in ch1)
@@ -228,6 +228,76 @@ run(epub.main, *OPTS, "--out", "o/t2.epub")
 check("reproducible: same input and --modified give identical content",
       all(zipfile.ZipFile("o/t.epub").read(n) == zipfile.ZipFile("o/t2.epub").read(n) for n in zipfile.ZipFile("o/t.epub").namelist()))
 
+# ---- preface (Markdown) ----
+import epub_md as md  # noqa: E402
+h, title = md.md_to_html("# Kata Pengantar\n\nIni **tebal**, *miring*, _juga_ dan `kode **x**`.\nBaris dua  \nbaris tiga.\n\n## Bagian\n\n- satu\n- dua\n\n"
+                         "1. a\n2. b\n\n> kutipan\n> lanjut\n\n---\n<script>x()</script> [a](https://e.org/a_b_c?x=1&y=2) [bad](javascript:alert(1))\n")
+check("markdown: headings, bold/italic, code protected from other rules, hard break, lists, quote, rule; the first heading is the title",
+      title == "Kata Pengantar" and h.startswith("<h1>Kata Pengantar</h1><p>Ini <strong>tebal</strong>, <em>miring</em>, <em>juga</em> dan <code>kode **x**</code>.")
+      and "Baris dua<br/>baris tiga." in h and "<h2>Bagian</h2><ul><li>satu</li><li>dua</li></ul><ol><li>a</li><li>b</li></ol>" in h
+      and "<blockquote><p>kutipan lanjut</p></blockquote><hr/>" in h)
+check("markdown: raw HTML is escaped, only http/https/mailto links are links, underscores inside a URL are not italics",
+      "&lt;script&gt;x()&lt;/script&gt;" in h and "<script" not in h and '<a href="https://e.org/a_b_c?x=1&amp;y=2">' in h
+      and "[bad](javascript:alert(1))" in h and "<a href=\"javascript" not in h)
+check("markdown: the converted body is well-formed XML", ET.fromstring(f"<body>{h}</body>") is not None)
+Path("pf.md").write_text("# Kata Pengantar\n\nSelamat membaca **Alkitab** ini. Lihat [situs](https://example.org).\n\n- satu\n- dua\n", encoding="utf-8")
+err = run(epub.main, *OPTS, "--out", "o/pf.epub", "--preface", "pf.md")
+zf = zipfile.ZipFile("o/pf.epub")
+pf = zf.read("OEBPS/preface.xhtml").decode()
+spf = [r.get("idref") for r in ET.fromstring(zf.read("OEBPS/content.opf")).find("o:spine", ns)]
+check("preface: its own page after the title page, well-formed, with the converted text; the contents list links it; stats printed",
+      spf[:3] == ["title", "preface", "c-GEN-001"] and 'epub:type="preface"' in pf and "<strong>Alkitab</strong>" in pf
+      and ET.fromstring(zf.read("OEBPS/preface.xhtml")) is not None and 'href="preface.xhtml">Kata Pengantar</a>' in zf.read("OEBPS/nav.xhtml").decode()
+      and "Preface: pf.md (" in err)
+check("preface: no --preface and no sources/preface.md means no preface page", "OEBPS/preface.xhtml" not in zipfile.ZipFile("o/t.epub").namelist())
+check("preface: an explicit file that does not exist stops with a clear error and writes nothing",
+      "--preface file not found" in run(epub.main, *OPTS, "--out", "o/pf2.epub", "--preface", "nope.md") and not os.path.exists("o/pf2.epub"))
+os.makedirs("sources", exist_ok=True)
+Path("sources/preface.md").write_text("Tanpa judul.\n", encoding="utf-8")
+run(epub.main, *OPTS, "--out", "o/pf3.epub")
+z3 = zipfile.ZipFile("o/pf3.epub")
+check("preface: sources/preface.md is used by default; without a heading the page is titled 'Kata Pengantar'",
+      "Tanpa judul." in z3.read("OEBPS/preface.xhtml").decode() and 'href="preface.xhtml">Kata Pengantar</a>' in z3.read("OEBPS/nav.xhtml").decode())
+run(epub.main, *OPTS, "--out-dir", "o/pfg", "--by-group")
+check("preface: every EPUB of --by-group carries it", sorted(os.listdir("o/pfg")) == ["01_torah.epub", "06_gospels_acts.epub"]
+      and all("Tanpa judul." in zipfile.ZipFile(f"o/pfg/{f}").read("OEBPS/preface.xhtml").decode() for f in os.listdir("o/pfg")))
+os.remove("sources/preface.md")
+
+# ---- accessibility lint on every generated page ----
+def lint(zf):
+    """Problems per XHTML page: language, title, exactly one h1, no skipped heading level, links with a name, unique ids."""
+    problems = []
+    for n in zf.namelist():
+        if not n.endswith(".xhtml"):
+            continue
+        s = zf.read(n).decode()
+        body = s.split("<body>")[1]
+        levels = [int(x) for x in re.findall(r"<h([1-6])[ >]", body)]
+        if 'lang="' not in s.split("<head>")[0] or not re.search(r"<title>[^<]+</title>", s):
+            problems.append((n, "lang/title"))
+        if levels.count(1) != 1 or any(b - a > 1 for a, b in zip(levels, levels[1:])) or levels[0] != 1:
+            problems.append((n, f"headings {levels[:6]}"))
+        for attrs, inner in re.findall(r"<a ([^>]*)>(.*?)</a>", body):
+            if not re.sub(r"<[^>]+>", "", inner).strip() and "aria-label" not in attrs:
+                problems.append((n, "link without a name"))
+        ids = re.findall(r'\sid="([^"]+)"', body)
+        if len(ids) != len(set(ids)):
+            problems.append((n, "duplicate ids"))
+    return problems
+
+
+zx = zipfile.ZipFile("o/t.epub")
+check("a11y lint (toy EPUB): every page has lang and title, exactly one h1 first, no skipped heading level, named links, unique ids",
+      lint(zx) == [])
+check("a11y lint (EPUB with a Markdown preface)", lint(zipfile.ZipFile("o/pf.epub")) == [])
+opf_text = zx.read("OEBPS/content.opf").decode()
+check("accessibility metadata: access mode, features, hazard and a summary that makes no WCAG conformance claim",
+      all(k in opf_text for k in ("schema:accessMode", "schema:accessModeSufficient", "tableOfContents", "readingOrder",
+                                  "structuralNavigation", "schema:accessibilityHazard", "schema:accessibilitySummary"))
+      and "conformsTo" not in opf_text)
+check("css: no opacity (it would lower text contrast); links keep a non-colour cue",
+      "opacity" not in zx.read("OEBPS/style.css").decode() and "border-bottom: 1px dotted" in zx.read("OEBPS/style.css").decode())
+
 # ---- Greek and Hebrew fonts ----
 nfc = epub.page("t", "<p>\u1f75\u1f79 \u03b1\u0301 \u1f38</p>", "id").decode()
 check("page(): text is normalised to NFC (oxia letters become tonos letters, combining accents compose); polytonic letters stay",
@@ -269,6 +339,7 @@ ids = [re.search(r"urn:uuid:([0-9a-f-]+)", opf_of(f"o/groups/{f}")).group(1) for
 check("--by-group: every EPUB has its own title and identifier and its own statistics block",
       len(set(ids)) == 2 and "Vox Antiqua: Injil dan Kisah Para Rasul" in opf_of("o/groups/06_gospels_acts.epub")
       and err.count("Package:") == 2 and err.count("Dictionary:") == 2)
+check("a11y lint (by-group EPUBs, with TSKe-free dictionary pages)", all(lint(zipfile.ZipFile(f"o/groups/{f}")) == [] for f in os.listdir("o/groups")))
 check("--by-group: summary table and totals", "TOTAL: 2 EPUBs, 5 chapters, 10 verses" in err and "01_torah" in err.split("Group ")[-1]
       and "06_gospels_acts" in err.split("Group ")[-1])
 err = run(epub.main, *OPTS, "--out-dir", "o/g2", "--by-group", "--group", "gospels_acts,wisdom")
@@ -284,7 +355,7 @@ check("a group that does not match --testament gives the no-books error",
 # ---- real EPUBCheck, when available ----
 try:
     from epubcheck import EpubCheck
-    for f in ("o/t.epub", "o/small.epub", "o/nt.epub", "o/torah.epub", "o/groups/01_torah.epub", "o/groups/06_gospels_acts.epub"):
+    for f in ("o/t.epub", "o/small.epub", "o/nt.epub", "o/torah.epub", "o/groups/01_torah.epub", "o/groups/06_gospels_acts.epub", "o/pf.epub"):
         res = EpubCheck(f)
         errors = [m for m in res.messages if m.level in ("ERROR", "FATAL")]
         for m in errors[:8]:
