@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""
+Tests for export_json.py (M1: manifest, books, text) on a toy database (no network).
+
+Usage, from the package root:   python testkit/test_json.py
+"""
+import contextlib
+import io
+import json
+import os
+import sqlite3
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "testkit")]
+import mkdb                    # noqa: E402
+import export_json as ej       # noqa: E402
+
+results = []
+
+
+def check(name, cond):
+    results.append(bool(cond))
+    print(("PASS " if cond else "FAIL ") + name)
+
+
+def run(*argv):
+    old, err = sys.argv, io.StringIO()
+    sys.argv = ["x", *map(str, argv)]
+    try:
+        with contextlib.redirect_stderr(err):
+            ej.main()
+    except SystemExit as e:
+        err.write(str(e))
+    finally:
+        sys.argv = old
+    return err.getvalue()
+
+
+def load(path):
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def tree(root):
+    return sorted(p.relative_to(root).as_posix() for p in Path(root).rglob("*.json"))
+
+
+def fixture(path):
+    """mkdb's toy Bible (GEN 1:1-4, 2:1-2, EXO 1:1, MAT 3:1) plus translations for 6 verses, a Psalm-style title
+    (GEN 3:0 and 3:1) and one verse with no words and no translation (EXO 1:2)."""
+    mkdb.build(path)
+    c = sqlite3.connect(path)
+    c.execute("create table verse_translation(verse_id integer, language text, text text, primary key(verse_id, language))")
+    c.executemany("insert into verse values (?,?,?,?)", [(60, 1, 3, 0), (61, 1, 3, 1), (70, 2, 1, 2)])
+    c.execute("insert into word values (90, 60, 1, 'hebrew', 'mizmor', 'miz', 'H4210', '[\"H4210\"]', 'HNcmsa', NULL)")
+    c.execute("insert into word values (91, 61, 1, 'hebrew', 'lamah', 'la', 'H3068G', '[\"H3068G\"]', 'HNcmsa', NULL)")
+    c.executemany("insert into verse_translation values (?,?,?)", [
+        (1, "id", "¶ Pada mula{H5002} Allah menciptakan"),
+        (2, "id", "Bumi belum berbentuk"),
+        (3, "id", "¶ Berbahagialah orang itu{H3068} | yang tidak berjalan | dalam nasihat"),
+        (60, "id", "Untuk pemimpin | pujian{H4210}"),
+        (61, "id", "¶ Mengapa bangsa-bangsa ribut{H3068}"),
+        (8, "id", "Pada mulanya{G3056} adalah Firman{G907}")])
+    c.commit()
+    c.close()
+
+
+os.chdir(tempfile.mkdtemp())
+fixture("db.sqlite")
+Path("o/v1/text/OLD").mkdir(parents=True)
+Path("o/v1/text/OLD/1.json").write_text("{}", encoding="utf-8")                 # a stale chapter from an older export
+
+err = run("--db", "db.sqlite", "--out", "o/v1")
+check("files: manifest, books and one file per chapter with text; the stale chapter is gone after a full export",
+      tree("o/v1") == ["books.json", "manifest.json", "text/EXO/1.json", "text/GEN/1.json", "text/GEN/2.json",
+                       "text/GEN/3.json", "text/MAT/3.json"])
+g1 = load("o/v1/text/GEN/1.json")
+check("text: tags, paragraph mark and poetry bars are kept as stored",
+      g1["book"] == "GEN" and g1["chapter"] == 1 and g1["verses"]["1"].startswith("¶ Pada mula{H5002} Allah")
+      and " | " in load("o/v1/text/GEN/1.json")["verses"]["3"] and "{H3068}" in g1["verses"]["3"])
+check("fallback: a verse with no translation gets its joined glosses and is listed in 'gloss'; translated verses are not",
+      g1["verses"]["4"] == "ucapan TUHAN tuan" and g1["gloss"] == [4] and load("o/v1/text/GEN/2.json")["gloss"] == [1, 2])
+g3 = load("o/v1/text/GEN/3.json")
+check("a title (verse 0) is kept as verse '0'; a chapter with no fallback has no 'gloss' key",
+      g3["verses"]["0"] == "Untuk pemimpin | pujian{H4210}" and "1" in g3["verses"] and "gloss" not in g3)
+check("an empty verse is skipped, not written as an empty string", list(load("o/v1/text/EXO/1.json")["verses"]) == ["1"])
+books = {b["code"]: b for b in load("o/v1/books.json")}
+check("books.json: Indonesian names and abbreviations, testament, verses per chapter (highest verse number written)",
+      books["GEN"]["name"] == "Kejadian" and books["GEN"]["abbr"] == "Kej" and books["GEN"]["testament"] == "OT"
+      and books["GEN"]["verses"] == [4, 2, 1] and books["GEN"]["chapters"] == 3
+      and books["MAT"]["name"] == "Matius" and books["MAT"]["verses"] == [0, 0, 1] and list(books) == ["GEN", "EXO", "MAT"])
+m = load("o/v1/manifest.json")
+check("manifest: schema, counts, license, attribution, 10-character build id",
+      m["schema"] == 1 and m["counts"] == {"books": 3, "chapters": 5, "verses": 10, "translated": 6, "gloss_fallback": 4, "empty": 1}
+      and m["license"] == "CC BY-NC-SA 4.0" and len(m["attribution"]) >= 3 and len(m["build"]) == 10 and m["language"] == "id")
+check("manifest: 'files' counts the data files (all but the manifest)", m["files"] == len(tree("o/v1")) - 1)
+check("statistics: books, chapters, verses, text kinds, files, size and build are printed",
+      "Books: 3 | chapters: 5 | verses: 10 written, 1 empty" in err and "6 natural translation, 4 joined-gloss fallback" in err
+      and "Files: 7" in err and f"build {m['build']}" in err and "largest" in err)
+check("a full export checks the chapter count; fallback verses are noted", "expected 1189" in err and "fallback verses" in err)
+raw = Path("o/v1/text/GEN/1.json").read_bytes()
+check("files are UTF-8 with real characters (no \\u escapes) and compact", "¶".encode() in raw and b"\\u00b6" not in raw and b'": ' not in raw)
+
+run("--db", "db.sqlite", "--out", "o/again")
+check("reproducible: the same data gives the same build id and identical chapter files",
+      load("o/again/manifest.json")["build"] == m["build"] and Path("o/again/text/GEN/1.json").read_bytes() == raw)
+c = sqlite3.connect("db.sqlite")
+c.execute("update verse_translation set text = 'Bumi kosong' where verse_id = 2")
+c.commit()
+c.close()
+run("--db", "db.sqlite", "--out", "o/changed")
+check("the build id changes when the data changes", load("o/changed/manifest.json")["build"] != m["build"])
+
+err = run("--db", "db.sqlite", "--out", "o/part", "--book", "gen")
+check("--book gen: only Genesis, case-insensitive, no chapter-count warning",
+      tree("o/part") == ["books.json", "manifest.json", "text/GEN/1.json", "text/GEN/2.json", "text/GEN/3.json"]
+      and [b["code"] for b in load("o/part/books.json")] == ["GEN"] and "expected" not in err
+      and load("o/part/manifest.json")["scope"] == "book gen" and "Scope: book gen" in err)
+run("--db", "db.sqlite", "--out", "o/part", "--testament", "NT")
+check("a scoped export only overwrites: files of other books from an earlier run stay",
+      "text/GEN/1.json" in tree("o/part") and "text/MAT/3.json" in tree("o/part") and [b["code"] for b in load("o/part/books.json")] == ["MAT"])
+run("--db", "db.sqlite", "--out", "o/torah", "--group", "torah")
+check("--group torah: Genesis and Exodus", [b["code"] for b in load("o/torah/books.json")] == ["GEN", "EXO"]
+      and load("o/torah/manifest.json")["counts"]["chapters"] == 4)
+run("--db", "db.sqlite", "--out", "o/lang", "--license", "CC BY 4.0")
+check("--license is written to the manifest", load("o/lang/manifest.json")["license"] == "CC BY 4.0")
+
+err1 = run("--db", "db.sqlite", "--out", "o/bad1", "--group", "torah", "--testament", "NT")
+err2 = run("--db", "db.sqlite", "--out", "o/bad2", "--book", "ZZZ")
+err3 = run("--db", "nope.sqlite", "--out", "o/bad3")
+check("conflicting scope, an unknown book and a missing database stop with a clear error and write nothing",
+      "only one of" in err1 and "unknown book(s): ZZZ" in err2 and "missing or empty" in err3
+      and not any(os.path.exists(p) for p in ("o/bad1", "o/bad2", "o/bad3", "nope.sqlite")))
+
+print(f"\n{sum(results)}/{len(results)} checks passed")
+sys.exit(0 if all(results) else 1)
