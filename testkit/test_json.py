@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Tests for export_json.py (M1: manifest, books, text) on a toy database (no network).
+Tests for export_json.py (manifest, books, text, words, lexicon, morphology) on a toy database (no network).
 
 Usage, from the package root:   python testkit/test_json.py
 """
@@ -47,6 +47,9 @@ def tree(root):
     return sorted(p.relative_to(root).as_posix() for p in Path(root).rglob("*.json"))
 
 
+DANGER = "<b onclick=\"x()\">Yah</b><script>alert(1)</script> &lt;b&gt;<ref='Mat.8.8'>Mat.8:8</ref><BR />x<i>open"
+
+
 def fixture(path):
     """mkdb's toy Bible (GEN 1:1-4, 2:1-2, EXO 1:1, MAT 3:1) plus translations for 6 verses, a Psalm-style title
     (GEN 3:0 and 3:1) and one verse with no words and no translation (EXO 1:2)."""
@@ -56,6 +59,17 @@ def fixture(path):
     c.executemany("insert into verse values (?,?,?,?)", [(60, 1, 3, 0), (61, 1, 3, 1), (70, 2, 1, 2)])
     c.execute("insert into word values (90, 60, 1, 'hebrew', 'mizmor', 'miz', 'H4210', '[\"H4210\"]', 'HNcmsa', NULL)")
     c.execute("insert into word values (91, 61, 1, 'hebrew', 'lamah', 'la', 'H3068G', '[\"H3068G\"]', 'HNcmsa', NULL)")
+    for col in ("word_form", "translit", "meaning"):
+        c.execute(f"alter table lexicon_entry add column {col} text")
+    c.execute("update lexicon_entry set word_form = 'w' || estrong, translit = 't' || estrong")
+    c.execute("update lexicon_entry set word_form = '/אדון' where estrong = 'H0113'")      # a leading '/' (particle form) is dropped
+    c.execute("update lexicon_entry set meaning = ? where estrong = 'H3068'", (DANGER,))
+    c.execute("create table morphology_code(morph_id integer primary key, language text, code text, description text, fields_json text)")
+    c.executemany("insert into morphology_code (language, code, description, fields_json) values (?,?,?,?)", [
+        ("hebrew", "HN", "Function=Noun", '{"Function": "Noun"}'),
+        ("hebrew", "HNcmsa", "Function=Noun ; Form=Common", '{"Function": "Noun", "Form": "Common (hence x=y)"}'),
+        ("hebrew", "H:N", "person", None), ("greek", "H:N", "thought", None)])              # lexicon-style labels are not exported
+    c.execute("update word set morph_code = 'HXzzz' where word_id = 91")                    # a code with no description
     c.executemany("insert into verse_translation values (?,?,?)", [
         (1, "id", "¶ Pada mula{H5002} Allah menciptakan"),
         (2, "id", "Bumi belum berbentuk"),
@@ -70,12 +84,17 @@ def fixture(path):
 os.chdir(tempfile.mkdtemp())
 fixture("db.sqlite")
 Path("o/v1/text/OLD").mkdir(parents=True)
-Path("o/v1/text/OLD/1.json").write_text("{}", encoding="utf-8")                 # a stale chapter from an older export
+Path("o/v1/words/OLD").mkdir(parents=True)
+for stale in ("text/OLD/1.json", "words/OLD/1.json", "lex/OLD.json"):                 # files from an older export
+    Path("o/v1", stale).parent.mkdir(parents=True, exist_ok=True)
+    Path("o/v1", stale).write_text("{}", encoding="utf-8")
 
 err = run("--db", "db.sqlite", "--out", "o/v1")
-check("files: manifest, books and one file per chapter with text; the stale chapter is gone after a full export",
-      tree("o/v1") == ["books.json", "manifest.json", "text/EXO/1.json", "text/GEN/1.json", "text/GEN/2.json",
-                       "text/GEN/3.json", "text/MAT/3.json"])
+full_err = err
+LEX = ["lex/G30.json", "lex/G9.json", "lex/H1.json", "lex/H30.json", "lex/H50.json"]
+check("files: manifest, books, morph, lexicon shards, and text and words per chapter; stale files are gone after a full export",
+      tree("o/v1") == sorted(["books.json", "manifest.json", "morph.json", *LEX,
+                              *[f"{k}/{c}.json" for k in ("text", "words") for c in ("EXO/1", "GEN/1", "GEN/2", "GEN/3", "MAT/3")]]))
 g1 = load("o/v1/text/GEN/1.json")
 check("text: tags, paragraph mark and poetry bars are kept as stored",
       g1["book"] == "GEN" and g1["chapter"] == 1 and g1["verses"]["1"].startswith("¶ Pada mula{H5002} Allah")
@@ -93,12 +112,13 @@ check("books.json: Indonesian names and abbreviations, testament, verses per cha
       and books["MAT"]["name"] == "Matius" and books["MAT"]["verses"] == [0, 0, 1] and list(books) == ["GEN", "EXO", "MAT"])
 m = load("o/v1/manifest.json")
 check("manifest: schema, counts, license, attribution, 10-character build id",
-      m["schema"] == 1 and m["counts"] == {"books": 3, "chapters": 5, "verses": 10, "translated": 6, "gloss_fallback": 4, "empty": 1}
+      m["schema"] == 1 and m["counts"] == {"books": 3, "chapters": 5, "verses": 10, "translated": 6, "gloss_fallback": 4, "empty": 1,
+                                   "words": 26, "lexicon": 5, "morph": 2, "morph_missing": 1}
       and m["license"] == "CC BY-NC-SA 4.0" and len(m["attribution"]) >= 3 and len(m["build"]) == 10 and m["language"] == "id")
 check("manifest: 'files' counts the data files (all but the manifest)", m["files"] == len(tree("o/v1")) - 1)
 check("statistics: books, chapters, verses, text kinds, files, size and build are printed",
       "Books: 3 | chapters: 5 | verses: 10 written, 1 empty" in err and "6 natural translation, 4 joined-gloss fallback" in err
-      and "Files: 7" in err and f"build {m['build']}" in err and "largest" in err)
+      and f"Files: {len(tree('o/v1'))}" in err and f"build {m['build']}" in err and "largest" in err)
 check("a full export checks the chapter count; fallback verses are noted", "expected 1189" in err and "fallback verses" in err)
 raw = Path("o/v1/text/GEN/1.json").read_bytes()
 check("files are UTF-8 with real characters (no \\u escapes) and compact", "¶".encode() in raw and b"\\u00b6" not in raw and b'": ' not in raw)
@@ -115,9 +135,10 @@ check("the build id changes when the data changes", load("o/changed/manifest.jso
 
 err = run("--db", "db.sqlite", "--out", "o/part", "--book", "gen")
 check("--book gen: only Genesis, case-insensitive, no chapter-count warning",
-      tree("o/part") == ["books.json", "manifest.json", "text/GEN/1.json", "text/GEN/2.json", "text/GEN/3.json"]
+      tree("o/part") == sorted(["books.json", "manifest.json", "morph.json", *LEX, "text/GEN/1.json", "text/GEN/2.json", "text/GEN/3.json",
+                                "words/GEN/1.json", "words/GEN/2.json", "words/GEN/3.json"])
       and [b["code"] for b in load("o/part/books.json")] == ["GEN"] and "expected" not in err
-      and load("o/part/manifest.json")["scope"] == "book gen" and "Scope: book gen" in err)
+      and load("o/part/manifest.json")["scope"] == "book gen" and load("o/part/manifest.json")["counts"]["words"] == 20 and "Scope: book gen" in err)
 run("--db", "db.sqlite", "--out", "o/part", "--testament", "NT")
 check("a scoped export only overwrites: files of other books from an earlier run stay",
       "text/GEN/1.json" in tree("o/part") and "text/MAT/3.json" in tree("o/part") and [b["code"] for b in load("o/part/books.json")] == ["MAT"])
@@ -133,6 +154,38 @@ err3 = run("--db", "nope.sqlite", "--out", "o/bad3")
 check("conflicting scope, an unknown book and a missing database stop with a clear error and write nothing",
       "only one of" in err1 and "unknown book(s): ZZZ" in err2 and "missing or empty" in err3
       and not any(os.path.exists(p) for p in ("o/bad1", "o/bad2", "o/bad3", "nope.sqlite")))
+
+# ---- words, lexicon, morphology ----
+check("norm_strong: zero padding dropped, sense letter kept (either case), junk gives None",
+      [ej.norm_strong(s) for s in ("H0430G", "G0746", "H0122a", "H9003", "xyz", None)] == ["H430G", "G746", "H122a", "H9003", None, None])
+check("split_morph: the language letter goes back on later parts; Greek and empty codes",
+      ej.split_morph("HR/Ncfsa") == ["HR", "HNcfsa"] and ej.split_morph("HTd/Ncfsa/Sp3ms") == ["HTd", "HNcfsa", "HSp3ms"]
+      and ej.split_morph("HR/HNcfsa") == ["HR", "HNcfsa"] and ej.split_morph("N-NSF") == ["N-NSF"] and ej.split_morph("") == [] and ej.split_morph(None) == [])
+check("clean_meaning: only <b>, <i>, <br> without attributes; scripts, links and refs lose their tags; text is escaped; tags are balanced",
+      ej.clean_meaning(DANGER) == "<b>Yah</b>alert(1) &lt;b&gt;Mat.8:8<br>x<i>open</i>" and ej.clean_meaning("a</i>b") == "ab"
+      and ej.clean_meaning("<b><i>x</b>") == "<b><i>x</i></b>" and ej.clean_meaning("1 < 2 &amp; <a href=javascript:x>y</a>") == "1 &lt; 2 &amp; y"
+      and ej.clean_meaning(None) == "")
+w1 = load("o/v1/words/GEN/1.json")
+check("words: fields, one row per word [surface, translit, strongs, morph, gloss] with unpadded Strong's and split morphology",
+      w1["fields"] == ["surface", "translit", "strongs", "morph", "gloss"] and list(w1["verses"]) == ["1", "2", "3", "4"]
+      and w1["verses"]["1"] == [["s1111", "t", ["H5002"], ["HN"], "ucapan"], ["s1112", "t", ["H3068G"], ["HN"], "TUHAN"], ["s1113", "t", ["H113"], ["HN"], "tuan"]])
+w3 = load("o/v1/words/GEN/3.json")
+check("words: a title (verse 0) has its words; a word with no gloss keeps an empty gloss; a verse with no words has no entry",
+      w3["verses"]["0"] == [["mizmor", "miz", ["H4210"], ["HNcmsa"], ""]] and "2" not in load("o/v1/words/EXO/1.json")["verses"])
+lex = load("o/v1/lex/H30.json")
+check("lexicon: entries by base number in shards of 100, with sense letter, original word, translit, English and Indonesian gloss",
+      load("o/v1/lex/H50.json")["H5002"] == [{"d": "H5002", "w": "wH5002", "t": "tH5002", "e": "utterance", "i": "ucapan"}]
+      and lex["H3068"][0]["d"] == "H3068G" and lex["H3068"][0]["i"] == "TUHAN" and lex["H3068"][0]["e"] == "LORD")
+check("lexicon: the definition is cleaned, a leading '/' is dropped from the word, empty fields are left out",
+      lex["H3068"][0]["m"] == "<b>Yah</b>alert(1) &lt;b&gt;Mat.8:8<br>x<i>open</i>" and load("o/v1/lex/H1.json")["H113"][0]["w"] == "אדון" and "m" not in load("o/v1/lex/H50.json")["H5002"][0])
+check("morph.json: values joined, notes in parentheses dropped, lexicon-style 'H:N' labels left out",
+      load("o/v1/morph.json") == {"HN": "Noun", "HNcmsa": "Noun, Common"})
+check("manifest: word glosses by source add up to the word count",
+      m["counts"]["words"] == 26 and sum(m["word_glosses"].values()) == 26 and m["word_glosses"] == {"lexicon_translated": 25, "none": 1})
+check("statistics: words and gloss sources, morphology coverage, lexicon counts; no word-count warning on a full export",
+      "Words: 26 | gloss from: lexicon_translated 25 (96.2%), none 1 (3.8%)" in full_err
+      and "Morphology: 3 codes used by words, 1 without a description (1 words" in full_err
+      and "Lexicon: 5 entries in 5 files (5 with Indonesian gloss, 1 with definition)" in full_err and "words written, the database has" not in full_err)
 
 print(f"\n{sum(results)}/{len(results)} checks passed")
 sys.exit(0 if all(results) else 1)

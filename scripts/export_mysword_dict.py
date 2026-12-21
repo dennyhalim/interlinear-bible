@@ -18,6 +18,11 @@ Numbers whose every lexicon sense has a brief morph code matching --no-refs-morp
 which occur in nearly every verse) keep their counts and renderings but get no verse links; "" turns this off.
 --no-refs-strongs adds your own list (e.g. "H853,G3588", or a text file of numbers with '#' comments).
 
+Hebrew words inside the definitions of GREEK entries (for example "[in LXX chiefly for שׁוב]") are followed by their
+Strong's number(s): "שׁוב (H7725)", linked like the rest. A word is matched to the Hebrew lexicon by its pointed form
+first, then by its consonants alone; a spelling that fits several numbers lists up to 3 of them, one that fits none is
+left as it is. --no-hebrew-strongs turns this off.
+
 Links use the official module's form: <a class='dict' href='#sG756'>G756</a>.
 Source data is CC BY 4.0 (STEPBible); the attribution is written into details.comments.
 
@@ -29,6 +34,7 @@ import html
 import re
 import sqlite3
 import sys
+import unicodedata
 from collections import Counter, defaultdict
 from datetime import date
 from pathlib import Path
@@ -45,6 +51,54 @@ def base(s):
     """'H0430G' -> ('H', 430); 'H0122a' -> ('H', 122); anything else -> None."""
     m = BASE.match(s or "")
     return (m[1], int(m[2])) if m else None
+
+
+HEB_WORD = re.compile(r"[\u05D0-\u05EA\uFB1D-\uFB4F][\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7\u05D0-\u05EA\uFB1D-\uFB4F]*")
+CANTILLATION = re.compile(r"[\u0591-\u05AF]")
+MARKS = re.compile(r"[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]")
+FINALS = str.maketrans("\u05da\u05dd\u05df\u05e3\u05e5", "\u05db\u05de\u05e0\u05e4\u05e6")
+ALREADY = re.compile(r"\s*\(?(?:<a[^>]*>)?H\d")
+
+
+def pointed(word):
+    """Hebrew word with vowel points but no cantillation, in NFC (presentation forms such as U+FB2A become letter + dot)."""
+    return CANTILLATION.sub("", unicodedata.normalize("NFC", word))
+
+
+def consonants(word):
+    """Hebrew word reduced to its letters, final forms folded into the normal ones."""
+    return MARKS.sub("", unicodedata.normalize("NFC", word)).translate(FINALS)
+
+
+def hebrew_index(forms):
+    """forms: [(number, word_form)] of the Hebrew lexicon -> (by pointed form, by consonants), each {form: {numbers}}."""
+    exact, cons = defaultdict(set), defaultdict(set)
+    for n, form in forms:
+        m = HEB_WORD.search(form or "")
+        if m:
+            exact[pointed(m[0])].add(n)
+            cons[consonants(m[0])].add(n)
+    return exact, cons
+
+
+def hebrew_linker(index, stats, missing, show=3):
+    """Function that follows every Hebrew word in an HTML string with its Strong's number(s) as links. stats counts
+    words / unique / ambiguous, missing counts words that fit no entry."""
+    exact, cons = index
+
+    def one(m):
+        word = m.group(0)
+        if ALREADY.match(m.string[m.end():m.end() + 40]):
+            return word                                        # a number already follows
+        stats["words"] += 1
+        nums = sorted(exact.get(pointed(word)) or cons.get(consonants(word)) or ())
+        if not nums:
+            missing[word] += 1
+            return word
+        stats["unique" if len(nums) == 1 else "ambiguous"] += 1
+        shown = ", ".join(f"<a class='dict' href='#sH{n}'>H{n}</a>" for n in nums[:show]) + (", …" if len(nums) > show else "")
+        return f"{word} ({shown})"
+    return lambda text: HEB_WORD.sub(one, text)
 
 
 def parse_numbers(spec):
@@ -75,7 +129,7 @@ def links(refs, total):
     return text + (f" … (+{total - len(refs)} ayat lagi)" if total > len(refs) else "")
 
 
-def render(senses, usage, top=8):
+def render(senses, usage, top=8, hebrew=None):
     """HTML for one entry. senses: [(dstrong, form, translit, gloss_id, gloss_en, meaning)];
     usage: (words, verses, rendered Counter, refs, detail) where refs/detail lists hold (book_no, chapter, verse,
     book name) and detail maps a gloss -> (refs, number of verses)."""
@@ -90,7 +144,7 @@ def render(senses, usage, top=8):
         if gloss_en:
             out.append(f"<p>English gloss: {html.escape(gloss_en)}</p>")
         if meaning:
-            out.append(f"<p><strong>Definition</strong>:</p>{clean_html(meaning)}")
+            out.append(f"<p><strong>Definition</strong>:</p>{hebrew(clean_html(meaning)) if hebrew else clean_html(meaning)}")
     words, verses, rendered, refs, detail = usage
     out.append(f"<p>Dalam Alkitab ini: <strong>{words}</strong> kata di <strong>{verses}</strong> ayat.</p>")
     if rendered and top > 0:
@@ -119,6 +173,7 @@ def main():
     ap.add_argument("--max-refs", type=int, default=20, help="Verse links per rendering, or per entry when it has no renderings (0 = none)")
     ap.add_argument("--no-refs-morph", default="conj", help="Regex on lexicon_entry.morph_brief: numbers whose senses all match get no verse links ('' = off)")
     ap.add_argument("--no-refs-strongs", default="", help="Numbers that get no verse links: 'H853,G3588' or a text file of numbers")
+    ap.add_argument("--no-hebrew-strongs", action="store_true", help="Do not add Strong's numbers after Hebrew words in Greek definitions")
     ap.add_argument("--max-glosses", type=int, default=8, help="Renderings listed per entry (0 = none)")
     a = ap.parse_args()
 
@@ -126,14 +181,14 @@ def main():
         sys.exit(f"ERROR: database missing or empty: {a.db.resolve()}")
     src = sqlite3.connect(a.db)
     rows = src.execute(
-        "SELECT le.lexicon_id, le.estrong, le.dstrong, le.word_form, le.translit, le.gloss, le.meaning, lgt.gloss, le.morph_brief "
+        "SELECT le.lexicon_id, le.estrong, le.dstrong, le.word_form, le.translit, le.gloss, le.meaning, lgt.gloss, le.morph_brief, le.language "
         "FROM lexicon_entry le LEFT JOIN lexicon_gloss_translation lgt "
         "ON lgt.lexicon_id = le.lexicon_id AND lgt.language = ? ORDER BY le.lexicon_id", (a.language,)).fetchall()
 
     groups, skipped_particles, unparsed = defaultdict(list), 0, 0
     pat = re.compile(a.no_refs_morph, re.I) if a.no_refs_morph else None
-    senses_n, matching = defaultdict(int), defaultdict(int)
-    for _, estrong, dstrong, form, translit, gloss_en, meaning, gloss_id, morph in rows:
+    senses_n, matching, hebrew_forms = defaultdict(int), defaultdict(int), []
+    for _, estrong, dstrong, form, translit, gloss_en, meaning, gloss_id, morph, language in rows:
         b = base(estrong) or base(dstrong)
         if b is None:
             unparsed += 1
@@ -141,6 +196,8 @@ def main():
             skipped_particles += 1
         else:
             groups[b].append((dstrong, form, translit, gloss_id, gloss_en, meaning))
+            if language == "hebrew":
+                hebrew_forms.append((b[1], form))
             senses_n[b] += 1
             matching[b] += bool(pat and pat.search(morph or ""))
     nolinks = {b for b in groups if matching[b] == senses_n[b]}      # empty when --no-refs-morph is ""
@@ -194,7 +251,10 @@ def main():
     def detail(b):
         return {g: (g_refs[(b, g)], g_verses[(b, g)]) for g, _ in rendered[b].most_common(max(a.max_glosses, 0))}
 
-    entries = [(i, f"{b[0]}{b[1]}", render(groups[b], (words[b], verses[b], rendered[b], refs[b], detail(b)), a.max_glosses))
+    heb_stats, heb_missing = Counter(), Counter()
+    link = None if a.no_hebrew_strongs else hebrew_linker(hebrew_index(hebrew_forms), heb_stats, heb_missing)
+    entries = [(i, f"{b[0]}{b[1]}", render(groups[b], (words[b], verses[b], rendered[b], refs[b], detail(b)), a.max_glosses,
+                                           link if b[0] == "G" else None))
                for i, b in enumerate(keys, 1)]
     out.executemany("INSERT INTO dictionary (relativeorder, word, data) VALUES (?,?,?)", entries)
     today = date.today().isoformat()
@@ -218,6 +278,11 @@ def main():
     print(f"With a rendering table (ai_gloss{'' if has_ai else ' missing'}): {with_render}; verse links written: {link_count} "
           f"(max {a.max_refs} per rendering); {len(nolinks)} numbers without links "
           f"({n_morph} by --no-refs-morph '{a.no_refs_morph}', {len(listed & set(groups))} listed in --no-refs-strongs)", file=sys.stderr)
+    if link:
+        top = ", ".join(f"{w} x{n}" for w, n in heb_missing.most_common(8))
+        print(f"Hebrew words in Greek definitions: {heb_stats['words']} found: {heb_stats['unique']} numbered uniquely, "
+              f"{heb_stats['ambiguous']} ambiguous (several numbers), {sum(heb_missing.values())} not in the lexicon"
+              + (f"; most common unmatched: {top}" if top else ""), file=sys.stderr)
     print(f"(official strong_lite has 14,700 entries) -> {a.out}", file=sys.stderr)
 
 

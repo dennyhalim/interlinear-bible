@@ -141,5 +141,37 @@ check("M2 a database without ai_gloss still exports (no rendering table) and say
 check("a missing database stops with a clear error and creates nothing",
       "missing or empty" in run("--db", "nope.sqlite", "--out", "o/x.mybible") and not os.path.exists("o/x.mybible"))
 
+# ---- Hebrew words inside Greek definitions get their Strong's numbers ----
+import shutil
+shutil.copy("db.sqlite", "hb.sqlite")
+t = sqlite3.connect("hb.sqlite")
+meaning = ("<p>[in LXX chiefly for \u05d3\u05bc\u05b8\u05d1\u05b8\u05e8, \u05d3\u05d1\u05e8, \ufb2a\u05bc\u05d5\u05d1, "
+           "\u05d0\u05d1\u05d2\u05d3, \u05d3\u05bc\u05b8\u05d1\u05b8\u05e8 (<a class='dict' href='#sH1697'>H1697</a>)]</p>")
+t.executemany("insert into lexicon_entry (lexicon_id, language, estrong, dstrong, word_form, translit, gloss, meaning, morph_brief) values (?,?,?,?,?,?,?,?,?)", [
+    (20, "hebrew", "H1696", "H1696", "\u05d3\u05bc\u05b8\u05d1\u05b7\u05e8", "dabar", "speak", None, None),
+    (21, "hebrew", "H1697", "H1697", "\u05d3\u05bc\u05b8\u05d1\u05b8\u05e8", "dabar", "word", None, None),
+    (22, "hebrew", "H7725", "H7725", "\u05e9\u05c1\u05d5\u05bc\u05d1", "shuv", "return", "<p>\u05e9\u05c1\u05d5\u05bc\u05d1</p>", None),
+    (23, "greek", "G3056", "G3056", "\u03bb\u03cc\u03b3\u03bf\u03c2", "logos", "word", meaning, None)])
+t.commit()
+t.close()
+err = run("--db", "hb.sqlite", "--out", "o/hb.dct.mybible")
+h = sqlite3.connect("o/hb.dct.mybible")
+g = h.execute("select data from dictionary where word = 'G3056'").fetchone()[0]
+h7 = h.execute("select data from dictionary where word = 'H7725'").fetchone()[0]
+L = lambda n: f"<a class='dict' href='#sH{n}'>H{n}</a>"
+check("hebrew: a pointed form that matches exactly gets its single number (dabar noun -> H1697, not the verb)",
+      f"\u05d3\u05bc\u05b8\u05d1\u05b8\u05e8 ({L(1697)}), " in g)
+check("hebrew: unpointed consonants that fit several entries list them all", f"\u05d3\u05d1\u05e8 ({L(1696)}, {L(1697)})" in g)
+check("hebrew: a presentation-form shin (U+FB2A) still matches the lexicon's letter + dot", f"\ufb2a\u05bc\u05d5\u05d1 ({L(7725)})" in g)
+check("hebrew: a word that fits no entry is left alone; a number already present is not repeated",
+      "\u05d0\u05d1\u05d2\u05d3," in g and "\u05d0\u05d1\u05d2\u05d3 (" not in g
+      and "\u05d3\u05bc\u05b8\u05d1\u05b8\u05e8 (<a class='dict' href='#sH1697'>H1697</a>)]</p>" in g and "((" not in g)
+check("hebrew: Hebrew entries' own definitions are not touched", "(<a class='dict'" not in h7 and "\u05e9\u05c1\u05d5\u05bc\u05d1</p>" in h7)
+check("hebrew: statistics print found / unique / ambiguous / unmatched with the unmatched word",
+      "Hebrew words in Greek definitions: 4 found: 2 numbered uniquely, 1 ambiguous (several numbers), 1 not in the lexicon; most common unmatched: \u05d0\u05d1\u05d2\u05d3 x1" in err)
+run("--db", "hb.sqlite", "--out", "o/hb2.dct.mybible", "--no-hebrew-strongs")
+g2 = sqlite3.connect("o/hb2.dct.mybible").execute("select data from dictionary where word = 'G3056'").fetchone()[0]
+check("--no-hebrew-strongs leaves the definition as it was", "H1696" not in g2 and "H7725" not in g2)
+
 print(f"\n{sum(results)}/{len(results)} checks passed")
 sys.exit(0 if all(results) else 1)
