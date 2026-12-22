@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Export the Bible as static JSON files for a plain HTML + JS page (json-milestones.md, M1 text, M3 words).
+Export the Bible as static JSON files for a plain HTML + JS page (json-milestones.md: M1 text, M3 words, M4 search).
 
 Writes into --out (for example web/data/v1):
   manifest.json          schema, build id, counts, license, attribution (written last)
@@ -9,6 +9,9 @@ Writes into --out (for example web/data/v1):
   words/BOOK/N.json      {"book", "chapter", "fields": [...], "verses": {"1": [[surface, translit, [strongs], [morph], gloss]]}}
   lex/H4.json            Strong's entries H400-H499 (G30 = G3000-G3099): {"H430": [{d, w, t, e, i, m}]}
   morph.json             {"HNcmsa": "Noun, Common, Masculine, Singular, Absolute"}
+  occ/H4.json            verses where each number occurs, canonical order: {"H430": ["GEN.1.1", "GEN.1.2", ...]}
+  search/ot.json nt.json translated verses as plain text: [["GEN", 1, 1, "Pada mula Allah menciptakan ..."]]
+  search/lemma.json      {"H430": [original word, transliteration, glosses, verse count]}, for numbers that occur in the text
 
 Verse text is the stage 4 translation as stored: Strong's tags {G746}, a leading ¶ for a paragraph, " | " between
 poetry lines. A verse without a translation gets its joined word glosses instead and is listed in "gloss", so the
@@ -19,10 +22,14 @@ Strong's numbers are written without zero padding, keeping the sense letter (H72
 Lexicon entries: d = Strong's with sense letter, w = original word, t = transliteration, e = English gloss,
 i = Indonesian gloss, m = English definition reduced to <b>, <i> and <br> (everything else is dropped, text is escaped).
 The lexicon and morphology files are reference data and are always written in full, whatever the scope.
+Occurrences are by base number (H430 covers the senses H430G, H430H); particles H9000+ are not listed. Search text
+holds only verses with a natural translation (word-gloss fallback verses are left out), with the tags, the paragraph
+mark and the poetry bars removed. books, occ, search and the manifest describe the scope, so a scoped export is for
+testing: it overwrites them with its own books only.
 The build id is a hash of the files written (not of the time), so it only changes when the data changes; the page
 adds it to every URL (?v=build) to cache files for long.
 
-A full export (no scope option) first deletes out/text, out/words and out/lex, so no stale file survives; a scoped
+A full export (no scope option) first deletes out/text, words, lex, occ and search, so no stale file survives; a scoped
 export (--book / --group / --testament) only overwrites. Run it on your own machine: CI has no translations.
 
 Usage:
@@ -57,6 +64,7 @@ ATTRIBUTION = [
 ]
 STRONG = re.compile(r"([HG])0*(\d+)([A-Za-z]?)")
 TOKEN = re.compile(r"<(?=/?\s*[A-Za-z])[^<>]*>")
+TAG = re.compile(r"\{[HG]\d+[A-Za-z]?\}")
 TAGNAME = re.compile(r"<\s*(/?)\s*([A-Za-z][A-Za-z0-9]*)")
 
 
@@ -100,6 +108,21 @@ def clean_meaning(text):
     out.append(html.escape(html.unescape(text[pos:]), quote=False))
     out.extend(f"</{t}>" for t in reversed(stack))
     return "".join(out).strip()
+
+
+def plain_text(text):
+    """Verse text for searching: no Strong's tags, no paragraph mark, poetry lines joined by a space."""
+    return re.sub(r"\s+", " ", TAG.sub("", text).replace("|", " ").lstrip("\u00b6")).strip()
+
+
+def occ_key(s):
+    """'H7225G' -> 'H7225' (the base number); None for particles H9000+ and anything that is not a Strong's number."""
+    m = STRONG.match(s or "")
+    return None if not m or (m[1] == "H" and int(m[2]) >= 9000) else f"{m[1]}{int(m[2])}"
+
+
+def shard_name(key):
+    return f"{key[0]}{int(key[1:]) // 100}"
 
 
 def word_row(w):
@@ -157,12 +180,13 @@ def main():
     books = bec.select_books(bec.get_books(conn), a.book, a.group, a.testament)   # exits before anything is written
     scoped = bool(a.book or a.group or a.testament)
     if not scoped:
-        for folder in ("text", "words", "lex"):
+        for folder in ("text", "words", "lex", "occ", "search"):
             shutil.rmtree(a.out / folder, ignore_errors=True)
     a.out.mkdir(parents=True, exist_ok=True)
 
     stats, digest, largest = Counter(), hashlib.sha256(), ("", 0)
     used_morph = Counter()                                   # morphology code -> words that use it
+    occ, search = defaultdict(list), {"OT": [], "NT": []}      # Strong's base -> verse refs; translated verses by testament
 
     def emit(rel, obj):
         nonlocal largest
@@ -191,6 +215,8 @@ def main():
                     interlinear[str(v)] = [word_row(w) for w in words]
                     for row in interlinear[str(v)]:
                         used_morph.update(row[3])
+                    for key in {occ_key(s) for row in interlinear[str(v)] for s in row[2]} - {None}:
+                        occ[key].append(f"{code}.{chapter}.{v}")
                     stats["words"] += len(words)
                     stats.update("gloss_" + w["gloss_source"] for w in words)
                 text, kind = verse_text(conn, verse_id, a.language, words)
@@ -199,6 +225,8 @@ def main():
                     continue
                 body[str(v)] = text
                 stats[kind] += 1
+                if kind == "text":
+                    search[testament].append([code, chapter, v, plain_text(text)])
                 if kind == "gloss":
                     gloss.append(v)
             if interlinear:
@@ -226,6 +254,23 @@ def main():
     morph = {code: morph_summary(desc, fields) for code, desc, fields in conn.execute(
         "SELECT code, description, fields_json FROM morphology_code WHERE code NOT LIKE '%:%' ORDER BY morph_id")}   # "H:N" style codes are lexicon labels
     emit("morph.json", morph)
+    occ_shards = defaultdict(dict)
+    for key in sorted(occ, key=lambda k: (k[0], int(k[1:]))):
+        occ_shards[shard_name(key)][key] = occ[key]
+    for shard, refs in sorted(occ_shards.items()):
+        emit(f"occ/{shard}.json", refs)
+    for part, rows in search.items():
+        if rows:
+            emit(f"search/{part.lower()}.json", rows)
+    lemma, no_entry = {}, 0
+    for key in sorted(occ, key=lambda k: (k[0], int(k[1:]))):
+        entries = shards.get(shard_name(key), {}).get(key)
+        if not entries:
+            no_entry += 1
+            continue
+        glosses = list(dict.fromkeys(g for g in (e.get("i") or e.get("e") for e in entries) if g))
+        lemma[key] = [entries[0].get("w", ""), entries[0].get("t", ""), "; ".join(glosses)[:90], len(occ[key])]
+    emit("search/lemma.json", lemma)
     no_desc = {c: n for c, n in used_morph.items() if c not in morph}
 
     scope = (f"group {a.group}" if a.group else f"testament {a.testament.upper()}" if a.testament
@@ -237,7 +282,8 @@ def main():
         "language": a.language, "scope": scope,
         "counts": {"books": len(book_rows), "chapters": stats["chapters"], "verses": written,
                    "translated": stats["text"], "gloss_fallback": stats["gloss"], "empty": stats["empty"],
-                   "words": stats["words"], "lexicon": lex_n, "morph": len(morph), "morph_missing": len(no_desc)},
+                   "words": stats["words"], "lexicon": lex_n, "morph": len(morph), "morph_missing": len(no_desc),
+                   "search_verses": sum(map(len, search.values())), "strongs_in_text": len(occ), "lemma": len(lemma)},
         "word_glosses": sources,
         "files": stats["files"], "license": a.license, "attribution": ATTRIBUTION,
     }
@@ -257,6 +303,10 @@ def main():
             print(f"  WARNING: {stats['chapters']} chapters, expected {EXPECTED_CHAPTERS}", file=sys.stderr)
     print(f"Morphology: {len(used_morph)} codes used by words, {len(no_desc)} without a description ({sum(no_desc.values())} words; the page shows the raw code)", file=sys.stderr)
     print(f"Lexicon: {lex_n} entries in {len(shards)} files ({lex_id} with Indonesian gloss, {lex_def} with definition)", file=sys.stderr)
+    print(f"Occurrences: {len(occ)} Strong's numbers, {sum(map(len, occ.values()))} verse references in {len(occ_shards)} files | "
+          f"{no_entry} numbers occur but have no lexicon entry", file=sys.stderr)
+    print(f"Search: {sum(map(len, search.values()))} translated verses (OT {len(search['OT'])}, NT {len(search['NT'])}) | "
+          f"lemma index {len(lemma)} entries", file=sys.stderr)
     if stats["gloss"]:
         print("  NOTE: fallback verses are word glosses, not a sentence; run stage 4 for them to read naturally", file=sys.stderr)
     print(f"Files: {stats['files'] + 1} | {stats['raw'] / 1e6:.1f} MB raw, ~{stats['gz'] / 1e6:.1f} MB gzip | "

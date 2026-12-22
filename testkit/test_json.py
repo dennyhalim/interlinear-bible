@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Tests for export_json.py (manifest, books, text, words, lexicon, morphology) on a toy database (no network).
+Tests for export_json.py (manifest, books, text, words, lexicon, morphology, occurrences, search) on a toy database (no network).
 
 Usage, from the package root:   python testkit/test_json.py
 """
@@ -85,15 +85,16 @@ os.chdir(tempfile.mkdtemp())
 fixture("db.sqlite")
 Path("o/v1/text/OLD").mkdir(parents=True)
 Path("o/v1/words/OLD").mkdir(parents=True)
-for stale in ("text/OLD/1.json", "words/OLD/1.json", "lex/OLD.json"):                 # files from an older export
+for stale in ("text/OLD/1.json", "words/OLD/1.json", "lex/OLD.json", "occ/OLD.json", "search/OLD.json"):                 # files from an older export
     Path("o/v1", stale).parent.mkdir(parents=True, exist_ok=True)
     Path("o/v1", stale).write_text("{}", encoding="utf-8")
 
 err = run("--db", "db.sqlite", "--out", "o/v1")
 full_err = err
 LEX = ["lex/G30.json", "lex/G9.json", "lex/H1.json", "lex/H30.json", "lex/H50.json"]
-check("files: manifest, books, morph, lexicon shards, and text and words per chapter; stale files are gone after a full export",
-      tree("o/v1") == sorted(["books.json", "manifest.json", "morph.json", *LEX,
+OCC = ["occ/G30.json", "occ/G9.json", "occ/H1.json", "occ/H30.json", "occ/H42.json", "occ/H50.json"]
+check("files: manifest, books, morph, lexicon, occurrence and search files, text and words per chapter; stale files are gone after a full export",
+      tree("o/v1") == sorted(["books.json", "manifest.json", "morph.json", *LEX, *OCC, "search/lemma.json", "search/nt.json", "search/ot.json",
                               *[f"{k}/{c}.json" for k in ("text", "words") for c in ("EXO/1", "GEN/1", "GEN/2", "GEN/3", "MAT/3")]]))
 g1 = load("o/v1/text/GEN/1.json")
 check("text: tags, paragraph mark and poetry bars are kept as stored",
@@ -113,7 +114,8 @@ check("books.json: Indonesian names and abbreviations, testament, verses per cha
 m = load("o/v1/manifest.json")
 check("manifest: schema, counts, license, attribution, 10-character build id",
       m["schema"] == 1 and m["counts"] == {"books": 3, "chapters": 5, "verses": 10, "translated": 6, "gloss_fallback": 4, "empty": 1,
-                                   "words": 26, "lexicon": 5, "morph": 2, "morph_missing": 1}
+                                   "words": 26, "lexicon": 5, "morph": 2, "morph_missing": 1,
+                                   "search_verses": 6, "strongs_in_text": 6, "lemma": 5}
       and m["license"] == "CC BY-NC-SA 4.0" and len(m["attribution"]) >= 3 and len(m["build"]) == 10 and m["language"] == "id")
 check("manifest: 'files' counts the data files (all but the manifest)", m["files"] == len(tree("o/v1")) - 1)
 check("statistics: books, chapters, verses, text kinds, files, size and build are printed",
@@ -135,7 +137,8 @@ check("the build id changes when the data changes", load("o/changed/manifest.jso
 
 err = run("--db", "db.sqlite", "--out", "o/part", "--book", "gen")
 check("--book gen: only Genesis, case-insensitive, no chapter-count warning",
-      tree("o/part") == sorted(["books.json", "manifest.json", "morph.json", *LEX, "text/GEN/1.json", "text/GEN/2.json", "text/GEN/3.json",
+      tree("o/part") == sorted(["books.json", "manifest.json", "morph.json", *LEX, "occ/H1.json", "occ/H30.json", "occ/H42.json", "occ/H50.json",
+                                "search/lemma.json", "search/ot.json", "text/GEN/1.json", "text/GEN/2.json", "text/GEN/3.json",
                                 "words/GEN/1.json", "words/GEN/2.json", "words/GEN/3.json"])
       and [b["code"] for b in load("o/part/books.json")] == ["GEN"] and "expected" not in err
       and load("o/part/manifest.json")["scope"] == "book gen" and load("o/part/manifest.json")["counts"]["words"] == 20 and "Scope: book gen" in err)
@@ -186,6 +189,28 @@ check("statistics: words and gloss sources, morphology coverage, lexicon counts;
       "Words: 26 | gloss from: lexicon_translated 25 (96.2%), none 1 (3.8%)" in full_err
       and "Morphology: 3 codes used by words, 1 without a description (1 words" in full_err
       and "Lexicon: 5 entries in 5 files (5 with Indonesian gloss, 1 with definition)" in full_err and "words written, the database has" not in full_err)
+
+# ---- occurrences and search ----
+check("plain_text: tags, paragraph mark and poetry bars removed, spaces collapsed",
+      ej.plain_text("¶ Berbahagialah orang itu{H3068} | yang tidak berjalan{H5002} |  dalam  nasihat") == "Berbahagialah orang itu yang tidak berjalan dalam nasihat")
+check("occ_key: base number without padding or sense letter; particles H9000+ and junk give None",
+      [ej.occ_key(s) for s in ("H7225G", "G0746", "H9003", "H0122a", "xyz", None)] == ["H7225", "G746", None, "H122", None, None])
+check("occurrences: one entry per verse, canonical order, a title (verse 0) counts, shards by hundreds",
+      load("o/v1/occ/H50.json")["H5002"] == ["GEN.1.1", "GEN.1.2", "GEN.1.3", "GEN.1.4", "GEN.2.1", "GEN.2.2", "EXO.1.1"]
+      and load("o/v1/occ/H42.json")["H4210"] == ["GEN.3.0"] and load("o/v1/occ/G9.json")["G907"] == ["MAT.3.1"]
+      and load("o/v1/occ/H30.json")["H3068"][6:] == ["GEN.3.1", "EXO.1.1"] and len(load("o/v1/occ/H30.json")["H3068"]) == 8)
+check("search text: only translated verses, as plain text, canonical order, split by testament; fallback verses are left out",
+      load("o/v1/search/ot.json") == [["GEN", 1, 1, "Pada mula Allah menciptakan"], ["GEN", 1, 2, "Bumi belum berbentuk"],
+                                      ["GEN", 1, 3, "Berbahagialah orang itu yang tidak berjalan dalam nasihat"],
+                                      ["GEN", 3, 0, "Untuk pemimpin pujian"], ["GEN", 3, 1, "Mengapa bangsa-bangsa ribut"]]
+      and load("o/v1/search/nt.json") == [["MAT", 3, 1, "Pada mulanya adalah Firman"]])
+lem = load("o/v1/search/lemma.json")
+check("lemma index: [word, translit, glosses, verse count] for numbers in the text that have a lexicon entry; none for H4210 (no entry)",
+      lem["H5002"] == ["wH5002", "tH5002", "ucapan", 7] and lem["H3068"] == ["wH3068", "tH3068", "TUHAN", 8]
+      and lem["G3056"] == ["wG3056", "tG3056", "firman", 1] and "H4210" not in lem and len(lem) == 5 and lem["H113"][0] == "אדון")
+check("statistics: occurrences and search counts are printed",
+      "Occurrences: 6 Strong's numbers, 25 verse references in 6 files | 1 numbers occur but have no lexicon entry" in full_err
+      and "Search: 6 translated verses (OT 5, NT 1) | lemma index 5 entries" in full_err)
 
 print(f"\n{sum(results)}/{len(results)} checks passed")
 sys.exit(0 if all(results) else 1)
