@@ -59,9 +59,10 @@ def fixture(path):
     c.executemany("insert into verse values (?,?,?,?)", [(60, 1, 3, 0), (61, 1, 3, 1), (70, 2, 1, 2)])
     c.execute("insert into word values (90, 60, 1, 'hebrew', 'mizmor', 'miz', 'H4210', '[\"H4210\"]', 'HNcmsa', NULL)")
     c.execute("insert into word values (91, 61, 1, 'hebrew', 'lamah', 'la', 'H3068G', '[\"H3068G\"]', 'HNcmsa', NULL)")
-    for col in ("word_form", "translit", "meaning"):
+    for col in ("word_form", "translit", "meaning", "language"):
         c.execute(f"alter table lexicon_entry add column {col} text")
-    c.execute("update lexicon_entry set word_form = 'w' || estrong, translit = 't' || estrong")
+    c.execute("update lexicon_entry set word_form = 'w' || estrong, translit = 't' || estrong, "
+              "language = case when estrong like 'H%' then 'hebrew' else 'greek' end")
     c.execute("update lexicon_entry set word_form = '/אדון' where estrong = 'H0113'")      # a leading '/' (particle form) is dropped
     c.execute("update lexicon_entry set meaning = ? where estrong = 'H3068'", (DANGER,))
     c.execute("create table morphology_code(morph_id integer primary key, language text, code text, description text, fields_json text)")
@@ -211,6 +212,33 @@ check("lemma index: [word, translit, glosses, verse count] for numbers in the te
 check("statistics: occurrences and search counts are printed",
       "Occurrences: 6 Strong's numbers, 25 verse references in 6 files | 1 numbers occur but have no lexicon entry" in full_err
       and "Search: 6 translated verses (OT 5, NT 1) | lemma index 5 entries" in full_err)
+
+# ---- Hebrew words in Greek definitions get their Strong's numbers (field "h") ----
+import shutil
+shutil.copy("db.sqlite", "hb.sqlite")
+t = sqlite3.connect("hb.sqlite")
+meaning = ("<b>[in LXX chiefly for \u05d3\u05bc\u05b8\u05d1\u05b8\u05e8, \u05d3\u05d1\u05e8, \ufb2a\u05bc\u05d5\u05d1, "
+           "\u05d0\u05d1\u05d2\u05d3, \u05d3\u05bc\u05b8\u05d1\u05b8\u05e8 (H1697)]</b>")
+t.execute("update lexicon_entry set meaning = ? where estrong = 'G3056'", (meaning,))
+t.executemany("insert into lexicon_entry (lexicon_id, dstrong, estrong, gloss, language, word_form, translit, meaning) values (?,?,?,?,?,?,?,?)", [
+    (20, "H1696", "H1696", "speak", "hebrew", "\u05d3\u05bc\u05b8\u05d1\u05b7\u05e8", "dabar", None),
+    (21, "H1697", "H1697", "word", "hebrew", "\u05d3\u05bc\u05b8\u05d1\u05b8\u05e8", "dabar", None),
+    (22, "H7725", "H7725", "return", "hebrew", "\u05e9\u05c1\u05d5\u05bc\u05d1", "shuv", "\u05e9\u05c1\u05d5\u05bc\u05d1"),
+    (23, "H9003", "H9003", "in", "hebrew", "\u05d1", "be", None)])
+t.commit()
+t.close()
+err = run("--db", "hb.sqlite", "--out", "o/hb")
+g = load("o/hb/lex/G30.json")["G3056"][0]
+check("hebrew: a Greek definition gets 'h': each Hebrew word once, in order, pointed form -> one number, bare consonants -> all candidates",
+      g["h"] == [["\u05d3\u05bc\u05b8\u05d1\u05b8\u05e8", ["H1697"]], ["\u05d3\u05d1\u05e8", ["H1696", "H1697"]], ["\ufb2a\u05bc\u05d5\u05d1", ["H7725"]]])
+check("hebrew: the definition text is unchanged and a word that fits no entry is simply left out of 'h'",
+      "\u05d0\u05d1\u05d2\u05d3" in g["m"] and all(w != "\u05d0\u05d1\u05d2\u05d3" for w, _ in g["h"]))
+check("hebrew: Hebrew entries and Greek entries without Hebrew have no 'h'",
+      "h" not in load("o/hb/lex/H77.json")["H7725"][0] and "h" not in load("o/hb/lex/G9.json")["G907"][0])
+check("hebrew: statistics print found / unique / ambiguous / unmatched with the unmatched word",
+      "Hebrew words in Greek definitions: 4 found: 2 numbered uniquely, 1 ambiguous (several numbers), 1 not in the lexicon; "
+      "most common unmatched: \u05d0\u05d1\u05d2\u05d3 x1" in err)
+check("hebrew: a database without Hebrew words prints no such line", "Hebrew words in Greek" not in full_err)
 
 print(f"\n{sum(results)}/{len(results)} checks passed")
 sys.exit(0 if all(results) else 1)

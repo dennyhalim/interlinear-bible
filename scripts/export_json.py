@@ -20,7 +20,9 @@ Word rows use the gloss priority of bible_export_common (ai_gloss, translated le
 Strong's numbers are written without zero padding, keeping the sense letter (H7225G). Morphology codes are split at
 "/" with the language letter put back (HR/Ncfsa -> HR, HNcfsa), the same as word_morph_part.
 Lexicon entries: d = Strong's with sense letter, w = original word, t = transliteration, e = English gloss,
-i = Indonesian gloss, m = English definition reduced to <b>, <i> and <br> (everything else is dropped, text is escaped).
+i = Indonesian gloss, m = English definition reduced to <b>, <i> and <br> (everything else is dropped, text is escaped),
+h = Hebrew words found in a GREEK definition with their Strong's numbers, [[word, ["H7725"]], ...] (see
+hebrew_strongs.py; a spelling that fits several numbers lists up to 5; words that fit none are left out).
 The lexicon and morphology files are reference data and are always written in full, whatever the scope.
 Occurrences are by base number (H430 covers the senses H430G, H430H); particles H9000+ are not listed. Search text
 holds only verses with a natural translation (word-gloss fallback verses are left out), with the tags, the paragraph
@@ -51,6 +53,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 import bible_export_common as bec
 from book_names_id import abbr_id, name_id
+from hebrew_strongs import HEB_WORD, hebrew_index, hebrew_numbers
 
 SCHEMA = 1
 EXPECTED_CHAPTERS = 1189          # 929 OT + 260 NT, standard English numbering
@@ -140,10 +143,13 @@ def verse_text(conn, verse_id, language, words):
 
 
 def lexicon_shards(conn, language):
-    """({shard: {"H430": [entry, ...]}}, entries, with Indonesian gloss, with definition)."""
+    """({shard: {"H430": [entry, ...]}}, entries, with Indonesian gloss, with definition, (stats, unmatched Hebrew words))."""
     shards, n, with_id, with_def = defaultdict(dict), 0, 0, 0
-    for estrong, dstrong, form, translit, gloss, meaning, gloss_id in conn.execute(
-            "SELECT le.estrong, le.dstrong, le.word_form, le.translit, le.gloss, le.meaning, lgt.gloss FROM lexicon_entry le "
+    forms = [(int(m[2]), f) for e, f in conn.execute("SELECT estrong, word_form FROM lexicon_entry WHERE language = 'hebrew'")
+             if (m := STRONG.match(e or "")) and not int(m[2]) >= 9000]       # H9000+ particles are not entries
+    heb_index, heb, missing = hebrew_index(forms), Counter(), Counter()
+    for estrong, dstrong, form, translit, gloss, meaning, gloss_id, language in conn.execute(
+            "SELECT le.estrong, le.dstrong, le.word_form, le.translit, le.gloss, le.meaning, lgt.gloss, le.language FROM lexicon_entry le "
             "LEFT JOIN lexicon_gloss_translation lgt ON lgt.lexicon_id = le.lexicon_id AND lgt.language = ? "
             "ORDER BY le.lexicon_id", (language,)):
         m = STRONG.match(estrong or "") or STRONG.match(dstrong or "")
@@ -152,11 +158,24 @@ def lexicon_shards(conn, language):
         key, number = f"{m[1]}{int(m[2])}", int(m[2])
         entry = {"d": norm_strong(dstrong) or key, "w": (form or "").lstrip("/"), "t": translit or "", "e": gloss or "",
                  "i": gloss_id or "", "m": clean_meaning(meaning)}
+        if language == "greek" and entry["m"]:
+            entry["h"], seen = [], set()
+            for word in HEB_WORD.findall(entry["m"]):
+                if word in seen:
+                    continue
+                seen.add(word)
+                heb["words"] += 1
+                nums = hebrew_numbers(heb_index, word)
+                if nums:
+                    heb["unique" if len(nums) == 1 else "ambiguous"] += 1
+                    entry["h"].append([word, [f"H{x}" for x in nums[:5]]])
+                else:
+                    missing[word] += 1
         shards[f"{m[1]}{number // 100}"].setdefault(key, []).append({k: v for k, v in entry.items() if v})
         n += 1
         with_id += bool(gloss_id)
         with_def += bool(entry["m"])
-    return shards, n, with_id, with_def
+    return shards, n, with_id, with_def, (heb, missing)
 
 
 def morph_summary(description, fields_json):
@@ -248,7 +267,7 @@ def main():
                           "testament": testament, "chapters": len(counts), "verses": counts})
     emit("books.json", book_rows)
 
-    shards, lex_n, lex_id, lex_def = lexicon_shards(conn, a.language)
+    shards, lex_n, lex_id, lex_def, (heb, heb_missing) = lexicon_shards(conn, a.language)
     for shard, entries in sorted(shards.items()):
         emit(f"lex/{shard}.json", entries)
     morph = {code: morph_summary(desc, fields) for code, desc, fields in conn.execute(
@@ -303,6 +322,10 @@ def main():
             print(f"  WARNING: {stats['chapters']} chapters, expected {EXPECTED_CHAPTERS}", file=sys.stderr)
     print(f"Morphology: {len(used_morph)} codes used by words, {len(no_desc)} without a description ({sum(no_desc.values())} words; the page shows the raw code)", file=sys.stderr)
     print(f"Lexicon: {lex_n} entries in {len(shards)} files ({lex_id} with Indonesian gloss, {lex_def} with definition)", file=sys.stderr)
+    if heb["words"]:
+        top = ", ".join(f"{w} x{n}" for w, n in heb_missing.most_common(8))
+        print(f"Hebrew words in Greek definitions: {heb['words']} found: {heb['unique']} numbered uniquely, {heb['ambiguous']} ambiguous "
+              f"(several numbers), {sum(heb_missing.values())} not in the lexicon" + (f"; most common unmatched: {top}" if top else ""), file=sys.stderr)
     print(f"Occurrences: {len(occ)} Strong's numbers, {sum(map(len, occ.values()))} verse references in {len(occ_shards)} files | "
           f"{no_entry} numbers occur but have no lexicon entry", file=sys.stderr)
     print(f"Search: {sum(map(len, search.values()))} translated verses (OT {len(search['OT'])}, NT {len(search['NT'])}) | "
