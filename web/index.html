@@ -4,31 +4,64 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
-<title>Vox Antiqua</title>
+<meta name="theme-color" content="#f0f0f0" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1f1f1f" media="(prefers-color-scheme: dark)">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; connect-src 'self' https://cdn.jsdelivr.net; base-uri 'none'; form-action 'none'">
+<!-- Data source: leave as is for data/v1 next to this page, or set a URL (its host must also be in connect-src above):
+<meta name="vox-data" content="https://cdn.jsdelivr.net/gh/USER/REPO@v1.0.0/web/data/v1/"> -->
+<title>Vox Veritatis</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
 <link rel="stylesheet" href="style.css">
+<script src="base.js" defer></script>
+<script src="panel.js" defer></script>
+<script src="search.js" defer></script>
 <script src="app.js" defer></script>
 </head>
 <body>
 <a class="skip" id="skip" href="#title">Lewati ke teks</a>
 <header>
-  <p class="brand">Vox Antiqua</p>
+  <p class="brand">Vox Veritatis</p>
   <div class="pick">
     <div><label for="book">Kitab</label> <select id="book"></select></div>
     <div><label for="chapter">Pasal</label> <select id="chapter"></select></div>
   </div>
+  <form id="search" role="search">
+    <label for="q">Cari</label>
+    <input id="q" type="search" autocomplete="off" enterkeyhint="search" placeholder="kata, Yoh 3:16, G3056">
+    <button type="submit" class="btn">Cari</button>
+    <details id="adv" class="adv">
+      <summary>Pencarian lanjutan</summary>
+      <div class="opts">
+        <label class="chk"><input type="checkbox" id="opt-word"> <span>Kata utuh saja <small>(benam tidak mencocokkan membenamkan atau dibenam)</small></span></label>
+        <label class="chk"><input type="checkbox" id="opt-phrase"> <span>Frasa tepat <small>(kata berurutan seperti diketik)</small></span></label>
+        <div><label for="scope">Cari di</label> <select id="scope"></select></div>
+      </div>
+    </details>
+  </form>
 </header>
 <main>
   <h1 id="title" tabindex="-1">Memuat…</h1>
   <p id="note" class="note" hidden></p>
   <p id="error" class="note" role="alert" hidden></p>
+  <p id="hint" class="hint" hidden>Ketuk sebuah kata untuk melihat arti Ibrani atau Yunaninya. Ketuk nomor ayat untuk melihat ayat itu kata demi kata.</p>
   <article id="text" lang="id"></article>
+  <section id="results" lang="id" hidden></section>
   <nav aria-label="Pasal sebelumnya dan berikutnya">
     <a id="prev" class="btn" href="#" hidden></a>
     <a id="next" class="btn" href="#" hidden></a>
   </nav>
   <noscript><p class="note">Halaman ini memerlukan JavaScript.</p></noscript>
 </main>
-<footer id="foot"></footer>
+<dialog id="panel" aria-labelledby="panel-title">
+  <div class="bar">
+    <button type="button" id="panel-back" class="btn" hidden>‹ Kembali</button>
+    <h2 id="panel-title" tabindex="-1"></h2>
+    <button type="button" id="panel-close" class="btn">Tutup</button>
+  </div>
+  <div id="panel-body"></div>
+</dialog>
+<footer><a href="license.html">Lisensi dan sumber data</a></footer>
 </body>
 </html>
